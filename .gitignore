@@ -30,3 +30,6 @@ secrets/
 # スクリーンショットの原寸（docs/shots/ の縮小版だけコミットする）
 # 先頭の / が無いと docs/shots まで巻き込む
 /shots/
+
+# クライアント証明書（秘密鍵入り）はコミットしない。ビルド時に .secrets から入る
+Resources/regional-client.p12

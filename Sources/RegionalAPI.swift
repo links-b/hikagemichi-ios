@@ -791,9 +791,19 @@ final class TokyoAPITLS: NSObject, URLSessionTaskDelegate {
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            // サーバ証明書は私設CA。端末に入れてもらう代わりに**同梱CAを信頼の起点に足して**
+            // 普通に検証する（鎖もホスト名も確かめる。検証は切っていない）。
+            guard space.host.caseInsensitiveCompare(host) == .orderedSame,
+                  let trust = space.serverTrust,
+                  let cred = RegionalBundledCredentials.evaluate(trust, host: space.host) else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            completionHandler(.useCredential, cred)
+            return
+        }
         guard space.authenticationMethod == NSURLAuthenticationMethodClientCertificate else {
-            // サーバ信頼はプラットフォーム任せ（ルートCAは端末側に入れる前提）。
-            // ここで独自の TrustEvaluator を書いてはいけない。
             completionHandler(.performDefaultHandling, nil)
             return
         }

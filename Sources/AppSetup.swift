@@ -7,6 +7,8 @@ enum AppSetup {
         configureImageCache()
         // `-p12 <パス> -p12pass <…>` が付いている時だけ（シミュレータでの確認用）
         RegionalEnrollment.importFromLaunchArgumentsIfNeeded()
+        // 端末ごとの手作業（CAの信頼設定・.p12 の取り込み）をやめ、同梱の物で自動的に繋ぐ
+        RegionalBundledCredentials.enrollIfNeeded()
     }
 
     /// スポットの写真は S3 の固定 URL。既定の `URLCache` は小さく、

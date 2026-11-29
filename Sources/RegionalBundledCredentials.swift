@@ -1,0 +1,76 @@
+import Foundation
+import Security
+
+/// **誰の端末でも、何も入れずに使えるようにするための同梱分**。
+///
+/// チームAPI は「私設CAのサーバ証明書」＋「mTLS のクライアント証明書」で守られている。
+/// 素のままだと端末ごとに
+///   1. ルートCAを構成プロファイルで入れる
+///   2. 設定 > 一般 > 情報 > 証明書信頼設定 で**手で** ON にする（Apple の仕様で自動化できない）
+///   3. `.p12` をアプリに取り込む
+/// の3手が要り、配った相手が誰も使えなかった。本人の判断（2026-11-29）で
+/// **その3手をやめて、CA と識別情報をアプリに同梱する**ことにした。
+///
+/// ここで**検証を切ってはいない**。`SecTrustSetAnchorCertificates` で
+/// 「このCAを信頼の起点に足す」だけで、鎖の検証もホスト名の照合もそのまま働く。
+/// `SecTrustSetAnchorCertificatesOnly(false)` にしてあるので、公的CAに移っても
+/// そのまま通る（先方に ACM 証明書への移行を issue #73 で依頼済み）。
+///
+/// 割り切った点: **同梱した秘密鍵は、アプリを配った相手には取り出せる**。
+/// チーム内のデモ用の識別情報なので許容する。一般配布する時は必ず作り直す。
+enum RegionalBundledCredentials {
+
+    /// 同梱の `.p12` のパスフレーズ。鍵と一緒に入っているので秘密ではない。
+    private static let passphrase = "hikagemichi"
+
+    /// 同梱のルートCA（公開情報）。サーバ信頼の起点に足す。
+    static let anchors: [SecCertificate] = {
+        guard let url = Bundle.main.url(forResource: "regional-root-ca", withExtension: "pem"),
+              let pem = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        var out: [SecCertificate] = []
+        var body = ""
+        var inside = false
+        for line in pem.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.contains("BEGIN CERTIFICATE") { inside = true; body = ""; continue }
+            if line.contains("END CERTIFICATE") {
+                inside = false
+                if let der = Data(base64Encoded: body),
+                   let c = SecCertificateCreateWithData(nil, der as CFData) { out.append(c) }
+                continue
+            }
+            if inside { body += line.trimmingCharacters(in: .whitespaces) }
+        }
+        return out
+    }()
+
+    /// 起動時に1回。Keychain にまだ識別情報が無ければ、同梱の `.p12` を入れる。
+    /// 取り込み済み（＝自分で入れた物がある）なら**上書きしない**。
+    static func enrollIfNeeded() {
+        guard RegionalAPI.identity() == nil else { return }
+        guard let url = Bundle.main.url(forResource: "regional-client", withExtension: "p12"),
+              let data = try? Data(contentsOf: url) else {
+            Perf.log("同梱のクライアント証明書が見つかりません（開発ビルドでは入らないことがあります）")
+            return
+        }
+        do {
+            _ = try RegionalEnrollment.importP12(data: data, passphrase: passphrase)
+            Perf.log("同梱のクライアント証明書を入れました")
+        } catch {
+            Perf.log("同梱のクライアント証明書を入れられません: \(error.localizedDescription)")
+        }
+    }
+
+    /// サーバ信頼の判定。**同梱CAを起点に足したうえで、普通に検証する**。
+    /// 通らなければ nil を返す（＝接続を切る。緩めない）。
+    static func evaluate(_ trust: SecTrust, host: String) -> URLCredential? {
+        if !anchors.isEmpty {
+            SecTrustSetAnchorCertificates(trust, anchors as CFArray)
+            SecTrustSetAnchorCertificatesOnly(trust, false)   // 公的CAでも通す
+        }
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        SecTrustSetPolicies(trust, policy)
+        var err: CFError?
+        guard SecTrustEvaluateWithError(trust, &err) else { return nil }
+        return URLCredential(trust: trust)
+    }
+}
