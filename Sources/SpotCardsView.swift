@@ -4,6 +4,7 @@ import SwiftUI
 struct SpotCardsView: View {
     let course: Course
     @Binding var selectedIndex: Int
+    var onOpen: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -11,6 +12,7 @@ struct SpotCardsView: View {
                 ForEach(Array(course.spots.enumerated()), id: \.offset) { index, spot in
                     Button {
                         selectedIndex = index
+                        onOpen()
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(index + 1). \(spot.name)")

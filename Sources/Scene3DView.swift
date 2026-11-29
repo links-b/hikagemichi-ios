@@ -41,6 +41,7 @@ struct Scene3DView: View {
     var center: CLLocationCoordinate2D = LocationProvider.venue
     var route: Scene3DRoute? = nil
     var radiusMeters: Double = 800
+    var modeSelection: Binding<ContentView.Mode>?
 
     @State private var mode: Scene3DMode = .plateau
     @State private var bakedSlot: String?
@@ -55,43 +56,53 @@ struct Scene3DView: View {
                 .ignoresSafeArea()
                 .accessibilityLabel("建物の3D表示")
 
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("3D データ", selection: $mode) {
-                    ForEach(Scene3DMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            VStack(alignment: .trailing, spacing: 8) {
+                if let modeSelection {
+                    ModeRail(mode: modeSelection)
+                        .padding(.trailing, 16)
                 }
-                .pickerStyle(.segmented)
-
-                if mode == .baked, !status.availableSlots.isEmpty {
-                    Picker("公開スロット", selection: $bakedSlot) {
-                        Text("最新公開").tag(nil as String?)
-                        ForEach(status.availableSlots, id: \.self) { slot in
-                            Text(Scene3DSlotFormatter.label(slot)).tag(Optional(slot))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Text(status.summary)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                if let issue = status.issue {
-                    Text(issue)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkSecondary)
-                }
-                if status.canRetry {
-                    Button("取り直す") { retry += 1 }
-                        .font(.footnote.weight(.semibold))
-                }
-                Text(CreditsView.mapAttribution)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.inkSecondary)
+                dataPanel
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(.regularMaterial)
         }
         .background(Theme.surface)
+    }
+
+    private var dataPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("3D データ", selection: $mode) {
+                ForEach(Scene3DMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            if mode == .baked, !status.availableSlots.isEmpty {
+                Picker("公開スロット", selection: $bakedSlot) {
+                    Text("最新公開").tag(nil as String?)
+                    ForEach(status.availableSlots, id: \.self) { slot in
+                        Text(Scene3DSlotFormatter.label(slot)).tag(Optional(slot))
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Text(status.summary)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+            if let issue = status.issue {
+                Text(issue)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+            if status.canRetry {
+                Button("取り直す") { retry += 1 }
+                    .font(.footnote.weight(.semibold))
+            }
+            Text(CreditsView.mapAttribution)
+                .font(.caption2)
+                .foregroundStyle(Theme.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.regularMaterial)
     }
 }
 
@@ -198,6 +209,10 @@ private final class Scene3DCoordinator {
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.inertiaEnabled = true
         view.defaultCameraController.target = SCNVector3Zero
+        view.defaultCameraController.minimumVerticalAngle = 5
+        view.defaultCameraController.maximumVerticalAngle = 80
+        view.cameraControlConfiguration.allowsTranslation = false
+        view.cameraControlConfiguration.autoSwitchToFreeCamera = false
         view.antialiasingMode = .multisampling2X
 
         self.view = view

@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var apiRevision = RegionalAPI.configurationRevision
     @State private var showCredits = false
     @State private var showSettings = false
+    @State private var incomingP12: URL?
     @State private var searchTarget: SearchTarget?
     @State private var start: PlaceHit?
     @State private var destination: PlaceHit?
@@ -29,6 +30,7 @@ struct ContentView: View {
     @State private var routeLoading = false
     @State private var course: Course?
     @State private var selectedSpot = 0
+    @State private var showingSpot = false
     @State private var exploreDistance: Double = 1500
     @State private var exploreMode: RegionalAPI.ExploreMode = .loop
     @State private var exploreTask: Task<Void, Never>?
@@ -36,14 +38,21 @@ struct ContentView: View {
     @State private var exploreLoading = false
     @State private var exploreJobStatus: RegionalAPI.ExploreJobStatus?
 
-    private enum Mode: String, CaseIterable, Identifiable {
+    enum Mode: String, CaseIterable, Identifiable {
         case pair, course, view3d
         var id: String { rawValue }
         var label: String {
             switch self {
             case .pair: return "2点間"
-            case .course: return "散歩コース"
+            case .course: return "散歩"
             case .view3d: return "3D"
+            }
+        }
+        var a11yLabel: String {
+            switch self {
+            case .pair: return "2点間のルート"
+            case .course: return "散歩コース"
+            case .view3d: return "3D表示"
             }
         }
     }
@@ -89,7 +98,7 @@ struct ContentView: View {
                 Scene3DView(route: Scene3DRoute.from(
                     course: lastRouteMode == .course ? course : nil,
                     route: lastRouteMode == .pair ? comparison : nil
-                ))
+                ), modeSelection: $mode)
                 .id(apiRevision)
             } else {
                 MapScreen(course: mode == .course ? course : nil,
@@ -98,6 +107,7 @@ struct ContentView: View {
                           catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
                           selectedIndex: $selectedSpot,
+                          onSpotSelected: { showingSpot = true },
                           onVisibleRectChange: { rect in
                               solarWindow = RegionalSolarOverlay.Window(rect: rect)
                               groundViewport = RegionalGroundTexture.Viewport(rect: rect)
@@ -109,14 +119,35 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
-                if mode != .view3d { bottomPanel }
+                if mode != .view3d {
+                    ModeRail(mode: $mode)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                    bottomPanel
+                }
             }
         }
         .background(Theme.surface)
         .sheet(isPresented: $showCredits) { CreditsView() }
-        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed) { SettingsView() }
+        .sheet(isPresented: $showSettings, onDismiss: settingsDismissed) {
+            SettingsView(incomingP12: incomingP12)
+        }
+        .onOpenURL { url in
+            guard url.isFileURL, ["p12", "pfx"].contains(url.pathExtension.lowercased()) else { return }
+            incomingP12 = url
+            showSettings = true
+        }
+        .fullScreenCover(isPresented: $showingSpot) {
+            if let course {
+                SpotDetailView(course: course, index: $selectedSpot)
+            }
+        }
         .sheet(item: $searchTarget) { target in
-            DestinationSearchView(near: origin, title: target.title) { hit in
+            DestinationSearchView(near: origin, title: target.title,
+                                  fieldLabel: target == .start ? "出発地の名前" : "行き先の名前",
+                                  onUseCurrent: target == .start && start != nil && location.coordinate != nil
+                                      ? { start = nil } : nil) { hit in
                 if target == .start { start = hit } else { destination = hit }
             }
         }
@@ -140,28 +171,56 @@ struct ContentView: View {
 
     private var topBar: some View {
         VStack(spacing: 8) {
-            Picker("表示", selection: $mode) {
-                ForEach(Mode.allCases) { entry in Text(entry.label).tag(entry) }
-            }
-            .pickerStyle(.segmented)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9))
-            .accessibilityLabel("表示の切り替え")
-            HStack(spacing: 10) {
-                if mode == .course, let course {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(course.name).font(.subheadline.bold())
-                        Text(courseSummary(course)).font(.footnote)
+            HStack(alignment: .top, spacing: 10) {
+                if mode == .view3d {
+                    Spacer(minLength: 0)
+                } else {
+                    VStack(spacing: 0) {
+                        locationRow(start?.name ?? (origin == nil ? "出発地を選ぶ" : "現在地"),
+                                    icon: "location", label: "出発地を選ぶ", target: .start)
+                        if mode == .pair {
+                            Divider().padding(.leading, 44)
+                            locationRow(destination?.name ?? "行き先を検索",
+                                        icon: "magnifyingglass", label: "行き先を検索", target: .destination)
+                        }
                     }
-                    .padding(10)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
                 }
-                Spacer()
-                mapButton("設定", icon: "gearshape") { showSettings = true }
-                mapButton("出典とクレジット", icon: "info.circle") { showCredits = true }
+                VStack(spacing: 8) {
+                    mapButton("設定", icon: "gearshape") { showSettings = true }
+                    mapButton("出典とクレジット", icon: "info.circle") { showCredits = true }
+                }
+            }
+            if mode == .course, let course {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(course.name).font(.subheadline.bold())
+                    Text(courseSummary(course)).font(.footnote)
+                }
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
+    }
+
+    private func locationRow(_ text: String, icon: String, label: String, target: SearchTarget) -> some View {
+        Button { searchTarget = target } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(Theme.routeBlue).frame(width: 20)
+                Text(text).lineLimit(1).foregroundStyle(Theme.ink)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.inkSecondary)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(text)
     }
 
     private func mapButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -170,7 +229,7 @@ struct ContentView: View {
                 .font(.title3)
                 .foregroundStyle(Theme.ink)
                 .frame(width: 44, height: 44)
-                .background(Theme.surface, in: Circle())
+                .background(.regularMaterial, in: Circle())
                 .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
         }
         .accessibilityLabel(label)
@@ -179,19 +238,9 @@ struct ContentView: View {
     private var bottomPanel: some View {
         VStack(spacing: 8) {
             if mode == .course, let course {
-                SpotCardsView(course: course, selectedIndex: $selectedSpot)
+                SpotCardsView(course: course, selectedIndex: $selectedSpot, onOpen: { showingSpot = true })
             }
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button { searchTarget = .start } label: {
-                        Label(start?.name ?? (origin == nil ? "出発地を選ぶ" : "現在地"), systemImage: "location")
-                    }
-                    .accessibilityLabel("出発地を選ぶ")
-                    if start != nil, location.coordinate != nil {
-                        Button("現在地に戻す") { start = nil }.font(.caption)
-                    }
-                    Spacer()
-                }
                 if mode == .pair { pairPanel } else { explorePanel }
                 snapshotControl
                 if let basemapError {
@@ -210,19 +259,6 @@ struct ContentView: View {
 
     private var pairPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { searchTarget = .destination } label: {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    Text(destination?.name ?? "行き先を検索")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote)
-                }
-                .padding(10)
-                .foregroundStyle(Theme.ink)
-                .background(Theme.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
-            }
-            .accessibilityLabel("行き先を検索。いまは\(destination?.name ?? "未選択")")
-
             if routeLoading {
                 ProgressView("経路をしらべています…")
             } else if let routeError {
@@ -237,12 +273,14 @@ struct ContentView: View {
                 if let shortest = comparison.shortest { legLine("最短", shortest, color: .gray) }
                 if let shade = comparison.shade { legLine("日陰", shade, color: Theme.routeBlue) }
                 if let note = comparison.note { Text(note).font(.footnote) }
-                if let environment = comparison.environment {
+                if Diagnostics.on, let environment = comparison.environment {
                     routeEnvironment(environment)
                 }
-                Text("チームAPI")
-                    .font(.caption2)
-                    .accessibilityLabel("この経路の出どころはチームAPI")
+                if Diagnostics.on {
+                    Text("チームAPI")
+                        .font(.caption2)
+                        .accessibilityLabel("この経路の出どころはチームAPI")
+                }
             }
         }
     }
@@ -300,7 +338,7 @@ struct ContentView: View {
 
     private var snapshotControl: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if !snapshots.isEmpty {
+            if Diagnostics.on, !snapshots.isEmpty {
                 Picker("日射データの時刻", selection: $slot) {
                     ForEach(snapshots, id: \.self) { entry in
                         Text(RegionalAPI.slotLabel(entry)).tag(Optional(entry))
@@ -316,7 +354,7 @@ struct ContentView: View {
                 .controlSize(.small)
             if showsGroundTextures, let groundStatus {
                 Text(groundStatus).font(.caption2)
-            } else if !showsGroundTextures, let solarStatus {
+            } else if !showsGroundTextures, let solarStatus, Diagnostics.on || solarOverlay == nil {
                 Text(solarStatus).font(.caption2)
             }
         }
@@ -330,6 +368,7 @@ struct ContentView: View {
     }
 
     private func settingsDismissed() {
+        incomingP12 = nil
         let revision = RegionalAPI.configurationRevision
         guard apiRevision != revision else { return }
         start = nil
@@ -502,6 +541,7 @@ struct ContentView: View {
         exploreError = nil
         course = nil
         selectedSpot = 0
+        showingSpot = false
     }
 
     private func requestExplore() {
