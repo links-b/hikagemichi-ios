@@ -199,7 +199,7 @@ struct ContentView: View {
                     searchTarget = .origin
                     showSearch = true
                 }
-                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5).padding(.leading, 46)
+                PanelDivider(inset: 46)
                 fieldRow(icon: "magnifyingglass",
                          text: destination?.name ?? "行き先を検索",
                          placeholder: destination == nil,
@@ -209,11 +209,7 @@ struct ContentView: View {
                     showSearch = true
                 }
             }
-            .background(.regularMaterial,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+            .floatingPanel()
         case .course:
             HStack(spacing: 10) {
                 Image(systemName: "smallcircle.filled.circle")
@@ -222,12 +218,8 @@ struct ContentView: View {
                     .font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14).frame(minHeight: 52)
-            .background(.regularMaterial,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+            .padding(.horizontal, 14).frame(minHeight: Theme.tapSide)
+            .floatingPanel()
             .accessibilityElement(children: .combine)
             .accessibilityLabel("散歩は現在地から作ります")
         case .view3d:
@@ -254,30 +246,35 @@ struct ContentView: View {
                 Image(systemName: "chevron.right")
                     .font(.footnote).foregroundStyle(Theme.inkSecondary)
             }
-            .padding(.horizontal, 14).frame(minHeight: 52)
+            .padding(.horizontal, 14).frame(minHeight: Theme.tapSide)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(a11y)
         .accessibilityHint(hint)
     }
 
+    /// 右上。丸を2つ浮かせると右下のモード切替と別系統に見えるので、
+    /// **こちらも1枚の板にまとめて**同じ角丸・同じふち・同じ影にしている。
     private var utilityButtons: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             Button { showSettings = true } label: { utilityIcon("gearshape") }
+                .buttonStyle(.plain)
                 .accessibilityLabel("設定")
+            PanelDivider(inset: 10).padding(.trailing, 10)
             Button { showCredits = true } label: { utilityIcon("info.circle") }
+                .buttonStyle(.plain)
                 .accessibilityLabel("出典とクレジット")
         }
+        .frame(width: Theme.tapSide)
+        .floatingPanel()
     }
 
     private func utilityIcon(_ name: String) -> some View {
         Image(systemName: name)
             .font(.title3)
             .foregroundStyle(Theme.ink)
-            .frame(width: 44, height: 44)
-            .background(.regularMaterial, in: Circle())
-            .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+            .frame(width: Theme.tapSide, height: Theme.tapSide)
+            .contentShape(Rectangle())
     }
 
     private var courseBadgeRow: some View {
@@ -294,9 +291,7 @@ struct ContentView: View {
                         .lineLimit(2)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Theme.surface.opacity(0.96))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
+                .floatingPanel(radius: 12)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分。"
                     + "\(shadeSpeech(course))。太陽高度\(Int(sunAltitude.rounded()))度。"

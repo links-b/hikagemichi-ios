@@ -16,10 +16,7 @@ struct ModeRail: View {
         VStack(spacing: 0) {
             ForEach(Array(ContentView.Mode.allCases.enumerated()), id: \.element.id) { i, m in
                 if i > 0 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(height: 0.5)
-                        .padding(.horizontal, 10)
+                    PanelDivider(inset: 10).padding(.trailing, 10)
                 }
                 Button { mode = m } label: { item(m, on: m == mode) }
                     .buttonStyle(.plain)
@@ -27,11 +24,8 @@ struct ModeRail: View {
                     .accessibilityAddTraits(m == mode ? [.isButton, .isSelected] : [.isButton])
             }
         }
-        .frame(width: 58)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .frame(width: 60)
+        .floatingPanel()
     }
 
     private func item(_ m: ContentView.Mode, on: Bool) -> some View {
@@ -45,10 +39,10 @@ struct ModeRail: View {
             }
         }
         .foregroundStyle(on ? Color.white : Theme.ink)
-        .frame(width: 58, height: 54)
+        .frame(width: 60, height: 56)
         .background {
             if on {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.floatRadius - 5, style: .continuous)
                     .fill(Theme.routeBlue)
                     .padding(4)
             }
