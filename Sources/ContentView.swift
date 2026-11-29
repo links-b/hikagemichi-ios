@@ -105,7 +105,9 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 10)
-                bottomPanel
+                creditLine
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
             }
         }
         .background(Theme.surface)
@@ -156,7 +158,12 @@ struct ContentView: View {
         .onChange(of: destination?.id) { _, _ in requestRoute() }
         .onChange(of: originOverride?.id) { _, _ in requestRoute() }
         .onChange(of: location.isReal) { _, _ in requestRoute() }
-        .onChange(of: mode) { _, _ in if mode == .pair { requestRoute() } }
+        .onChange(of: mode) { _, _ in
+            // 「散歩コースを作る」ボタンは本人の指示で外した。散歩に切り替えた時点で
+            // **現在地から黙って1本つくる**（出発地を選ばせない＝操作は1画面に収める）。
+            if mode == .pair { requestRoute() }
+            if mode == .course, course == nil, !exploreLoading { requestExplore() }
+        }
         .onChange(of: hour) { _, _ in
             requestShadows()     // ドラッグ中は手元の計算だけで描く
         }
@@ -277,53 +284,82 @@ struct ContentView: View {
             .contentShape(Rectangle())
     }
 
+    /// 検索欄のすぐ下に出す結果。**下のカードを丸ごと外した**ので、
+    /// 「いま何が出ているか」はここ1行で言い切る。板の作法は Theme に揃える。
+    @ViewBuilder
     private var courseBadgeRow: some View {
         HStack(alignment: .top, spacing: 10) {
-            if let course, mode == .course {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(course.name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-                    Text(summaryLine(course))
-                        .font(.footnote)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(2)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .floatingPanel(radius: 12)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分。"
-                    + "\(shadeSpeech(course))。太陽高度\(Int(sunAltitude.rounded()))度。"
-                    + (isLive ? "最新のデータです。" : "端末に入っているデータです。"))
+            switch mode {
+            case .pair:   pairResult
+            case .course: courseResult
+            case .view3d: EmptyView()
             }
             Spacer(minLength: 0)
         }
     }
 
-    // MARK: - 下部
-
-    private var bottomPanel: some View {
-        VStack(spacing: 12) {
-            if let course, mode == .course {
-                SpotCardsView(course: course, selectedIndex: $selectedSpot)
+    @ViewBuilder
+    private var pairResult: some View {
+        if routeLoading && comparison == nil {
+            resultCard { Text("経路をしらべています…").font(.subheadline).foregroundStyle(Theme.inkSecondary) }
+        } else if let routeError {
+            resultCard {
+                Text(routeError).font(.subheadline).foregroundStyle(Theme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 10) {
-                switch mode {
-                case .pair:   pairPanel
-                case .course: explorePanel
-                case .view3d: EmptyView()
+        } else if let r = comparison {
+            resultCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(r.headline)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(Theme.routeBlue)
+                        .lineLimit(2).minimumScaleFactor(0.7)
+                    if let sp = r.shortest { legLine("最短", sp, dashed: true) }
+                    if let sh = r.shade { legLine("日陰", sh, dashed: false) }
+                    if let note = r.note {
+                        Text(note).font(.caption).foregroundStyle(Theme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if Diagnostics.on {
+                        environmentLines(r)
+                        sourceLine(r)
+                    }
                 }
-                creditLine
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .background(
-                Theme.surface
-                    .overlay(Rectangle().frame(height: 1).foregroundStyle(Theme.hairline), alignment: .top)
-                    .ignoresSafeArea(edges: .bottom))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(r.headline)
         }
+    }
+
+    @ViewBuilder
+    private var courseResult: some View {
+        if exploreLoading && course == nil {
+            resultCard {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("日陰の散歩をつくっています…").font(.subheadline).foregroundStyle(Theme.inkSecondary)
+                }
+            }
+        } else if let course {
+            resultCard {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(course.name)
+                        .font(.subheadline.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(summaryLine(course))
+                        .font(.footnote).foregroundStyle(Theme.inkSecondary).lineLimit(2)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分。"
+                + "\(shadeSpeech(course))。太陽高度\(Int(sunAltitude.rounded()))度。")
+        }
+    }
+
+    private func resultCard<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        content()
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .floatingPanel(radius: 12)
     }
 
     // MARK: - 2点間（最短 vs 日陰）
@@ -334,61 +370,11 @@ struct ContentView: View {
         return location.isReal ? location.coordinate : LocationProvider.venue
     }
 
-    private var pairPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            headlineBlock
-        }
-    }
-
     // MARK: - 散歩（explore）
 
     /// 距離と形（片道／一周）を決めて散歩を作る。第一候補は本番 API の
     /// `/v1/routes/walking/explore`。**相手側はまだ実装中なので、失敗したら
     /// 同梱のコース4本に黙って落ちる**（落ちたことだけ隅に出す）。
-    private var explorePanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("距離")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
-                Text("\(Int(exploreDistance))m")
-                    .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(Theme.ink)
-                Spacer()
-                Picker("形", selection: $exploreMode) {
-                    ForEach(RegionalAPI.ExploreMode.allCases) { m in Text(m.label).tag(m) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-                .accessibilityLabel("散歩の形")
-            }
-            Slider(value: $exploreDistance, in: 300...5000, step: 100)
-                .tint(Color(white: 0.45))
-                .accessibilityLabel("散歩の距離")
-                .accessibilityValue("\(Int(exploreDistance))メートル")
-            Button {
-                requestExplore()
-            } label: {
-                HStack(spacing: 8) {
-                    if exploreLoading { ProgressView().controlSize(.mini).tint(.white) }
-                    Text(course == nil ? "散歩コースを作る" : "別のコースを作る")
-                        .font(.title3.weight(.bold))
-                }
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 56)
-                .foregroundStyle(.white)
-                .background(Theme.routeBlue)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-            }
-            .accessibilityLabel(course == nil ? "散歩コースを作る" : "別の散歩コースを作る")
-            .accessibilityHint("現在地から、指定した距離で日陰の多い道を選びます")
-            if let e = exploreResult, !exploreLine(e).isEmpty {
-                Text(exploreLine(e))
-                    .font(.caption).foregroundStyle(Color(white: 0.45))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(exploreLine(e))
-            }
-        }
-    }
-
     private func exploreLine(_ e: ExploreResult) -> String {
         var parts: [String] = []
         if let d = e.distanceM { parts.append(Fmt.meters(d)) }
@@ -603,11 +589,14 @@ struct ContentView: View {
     /// 時刻の帯（時刻・太陽高度・スライダー）は本人の指示で**丸ごと外した**。
     /// 影はいまの時刻で出す。運営の必須要件であるクレジットだけ残す。
     private var creditLine: some View {
-        Text("© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
+        Text("© OpenStreetMap contributors／PLATEAU／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
             .font(.caption2)
-            .foregroundStyle(Color(white: 0.45))
+            .foregroundStyle(Theme.inkSecondary)
             .lineLimit(2)
-            .minimumScaleFactor(0.85)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityLabel("出典。オープンストリートマップ、PLATEAU、LINKSハッカソン。詳しくは右上のⓘ")
     }
 
     private var timeLabel: String {
