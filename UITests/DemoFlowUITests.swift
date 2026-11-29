@@ -38,12 +38,12 @@ final class DemoFlowUITests: XCTestCase {
         if XCTWaiter.wait(for: [sceneReady], timeout: 30) == .completed, noIdentity.exists {
             throw XCTSkip("3Dの実データ検証にはRegional APIのクライアント証明書が必要です")
         }
-        XCTAssertTrue(waitForSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
+        XCTAssertTrue(waitForCompleteSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
         shoot("plateau-regional-tiles")
 
         app.buttons["ベイク済み照明"].tap()
         let bakedTiles = sceneProgress(in: app, matching: "JST・")
-        XCTAssertTrue(waitForSceneTiles(bakedTiles, minimum: 2), app.debugDescription)
+        XCTAssertTrue(waitForCompleteSceneTiles(bakedTiles, minimum: 2), app.debugDescription)
         shoot("baked-regional-tiles")
 
         walk.tap()
@@ -54,7 +54,12 @@ final class DemoFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["行き先を検索"].waitForExistence(timeout: 10))
 
         scene.tap()
-        XCTAssertTrue(waitForSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
+        XCTAssertTrue(waitForCompleteSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
+        let initialViewport = plateauTiles.label
+        app.pinch(withScale: 2.5, velocity: 1)
+        XCTAssertTrue(waitForCompleteSceneTiles(plateauTiles, minimum: 1,
+                                        differentFrom: initialViewport), app.debugDescription)
+        shoot("plateau-regional-tiles-after-zoom")
         pair.tap()
         XCTAssertTrue(app.buttons["行き先を検索"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.state, .runningForeground)
@@ -64,13 +69,16 @@ final class DemoFlowUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label ENDSWITH 'タイル'", name)).firstMatch
     }
 
-    private func waitForSceneTiles(_ status: XCUIElement, minimum: Int) -> Bool {
+    private func waitForCompleteSceneTiles(_ status: XCUIElement, minimum: Int,
+                                   differentFrom: String? = nil) -> Bool {
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard status.exists else { return false }
-            let counts = status.label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
-            return counts.count == 2 && counts[0] >= minimum
+            let label = status.label
+            guard label != differentFrom else { return false }
+            let counts = label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
+            return counts.count == 2 && counts[0] >= minimum && counts[0] == counts[1]
         }, object: status)
-        return XCTWaiter.wait(for: [loaded], timeout: 45) == .completed
+        return XCTWaiter.wait(for: [loaded], timeout: 80) == .completed
     }
 
     func testSearchThenCompareRoutes() throws {
@@ -127,30 +135,23 @@ final class DemoFlowUITests: XCTestCase {
         app.buttons["閉じる"].tap()
     }
 
-    func testLoadsTheVisibleGroundTextureTiles() throws {
+    func testLoadsTheVisibleGroundTextureAndBuildingTiles() throws {
         let app = XCUIApplication()
+        app.launchArguments.append("-diag")
         app.launch()
-        let mapData = app.buttons["地図データ"]
-        XCTAssertTrue(mapData.waitForExistence(timeout: 10))
-        mapData.tap()
-        XCTAssertTrue(app.switches["ベイク済み地面テクスチャ"].waitForExistence(timeout: 10))
 
-        let status = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND label CONTAINS %@", "地面テクスチャ ", "タイル")).firstMatch
-        if !status.waitForExistence(timeout: 18) {
+        let ground = sceneProgress(in: app, matching: "地面テクスチャ ")
+        if !ground.waitForExistence(timeout: 18) {
             let missingIdentity = app.staticTexts.matching(NSPredicate(
                 format: "label CONTAINS %@", "クライアント証明書が端末に入っていません")).firstMatch
             if missingIdentity.exists { throw XCTSkip("実通信の検証にはクライアント証明書が必要です") }
             XCTFail("地面テクスチャの取得が始まりませんでした")
             return
         }
-        let allVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard status.exists else { return false }
-            let quantities = status.label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
-            return quantities.count == 2 && quantities[0] == quantities[1] && quantities[0] > 1
-        }, object: status)
-        XCTAssertEqual(XCTWaiter.wait(for: [allVisible], timeout: 75), .completed, status.label)
-        shoot("visible-ground-textures")
+        let buildings = sceneProgress(in: app, matching: "建物モデル ")
+        XCTAssertTrue(waitForCompleteSceneTiles(ground, minimum: 2), app.debugDescription)
+        XCTAssertTrue(waitForCompleteSceneTiles(buildings, minimum: 2), app.debugDescription)
+        shoot("visible-ground-textures-and-buildings")
     }
 
     func testCredits() {

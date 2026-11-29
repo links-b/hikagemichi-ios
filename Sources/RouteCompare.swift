@@ -29,6 +29,12 @@ struct RouteComparison {
     var from: CLLocationCoordinate2D?
     var to: CLLocationCoordinate2D?
 
+    var hasIdenticalPaths: Bool {
+        guard let shortest, let shade else { return false }
+        return shortest.coordinates.elementsEqual(shade.coordinates) {
+            $0.latitude == $1.latitude && $0.longitude == $1.longitude
+        }
+    }
 }
 
 enum RouteCompare {
@@ -127,7 +133,7 @@ enum RouteCompare {
               let now = shade.lowDirectSunFraction, let base = shortest.lowDirectSunFraction else {
             return "日陰の差は不明です"
         }
-        if env.selected_alternative == false { return "最短のままで日陰\(Fmt.percent(now))" }
+        if env.selected_alternative == false { return "比較の結果、最短ルートと同じ・日陰\(Fmt.percent(now))" }
         return "日陰\(Fmt.percent(base)) → \(Fmt.percent(now))"
     }
 

@@ -27,9 +27,11 @@ struct MapScreen: UIViewRepresentable {
     let course: Course?
     let field: RegionalSolarOverlay?
     var groundTextures: [RegionalGroundTexture] = []
+    var buildingRoofs: [RegionalBuildingRoof] = []
     let catalog: RegionalAPI.OSMCatalog?
     /// 2点間モードのときの「最短」と「日陰」。コースと同時には出さない。
     var comparison: RouteComparison? = nil
+    var controlsBottomY: CGFloat = 0
     @Binding var selectedIndex: Int
     var onSpotSelected: () -> Void = {}
     /// 地図を動かし終わった時に、いま映っている範囲を知らせる（影はこの範囲だけ作る）
@@ -75,13 +77,22 @@ struct MapScreen: UIViewRepresentable {
         }
 
         let newGroundTextures = Set(groundTextures.map(\.key))
+        for tile in groundTextures where c.groundTextures[tile.key] == nil {
+            map.insertOverlay(tile, at: 1, level: .aboveLabels)
+            c.groundTextures[tile.key] = tile
+        }
         for (key, old) in c.groundTextures where !newGroundTextures.contains(key) {
             map.removeOverlay(old)
             c.groundTextures.removeValue(forKey: key)
         }
-        for tile in groundTextures where c.groundTextures[tile.key] == nil {
-            map.insertOverlay(tile, at: 1, level: .aboveLabels)
-            c.groundTextures[tile.key] = tile
+        let wantedRoofs = Set(buildingRoofs.map(\.key))
+        for roof in buildingRoofs where c.buildingRoofs[roof.key] == nil {
+            map.insertOverlay(roof, at: 1 + c.groundTextures.count, level: .aboveLabels)
+            c.buildingRoofs[roof.key] = roof
+        }
+        for (key, old) in c.buildingRoofs where !wantedRoofs.contains(key) {
+            map.removeOverlay(old)
+            c.buildingRoofs.removeValue(forKey: key)
         }
 
         let pairSig = comparison?.id
@@ -90,20 +101,21 @@ struct MapScreen: UIViewRepresentable {
             // 2点間とコースは同じ RoutePolyline を使うので、消すときに相手のぶんまで
             // 消さないよう `isPair` で分けている（ここを一緒にして日陰ルートが消えた）。
             map.removeOverlays(map.overlays.filter {
-                $0 is ShortestPolyline || $0 is RouteSampleCircle
+                $0 is ShortestPolyline || $0 is ShortestCasingPolyline || $0 is RouteSampleCircle
                     || ($0 as? RoutePolyline)?.isPair == true
                     || ($0 as? RouteCasingPolyline)?.isPair == true
             })
             map.removeAnnotations(map.annotations.filter { $0 is EndpointAnnotation })
-            if comparison == nil { c.zoomedPairID = nil }   // 戻ってきた時にもう一度ルート全体に合わせる
+            c.pairBounds = nil
             if let route = comparison {
                 var all: [MKMapPoint] = []
-                // 最短＝細いグレー。先に敷いて、日陰ルートを上に重ねる
-                if let sp = route.shortest {
+                // 異なる最短ルートは細いグレーで先に描く。
+                if let sp = route.shortest, !route.hasIdenticalPaths {
                     var coords = sp.coordinates
                     if coords.count >= 2 {
                         let line = ShortestPolyline(coordinates: &coords, count: coords.count)
-                        map.addOverlay(line, level: .aboveLabels)
+                        let casing = ShortestCasingPolyline(coordinates: &coords, count: coords.count)
+                        map.addOverlays([casing, line], level: .aboveLabels)
                         all.append(contentsOf: coords.map(MKMapPoint.init))
                     }
                 }
@@ -129,12 +141,13 @@ struct MapScreen: UIViewRepresentable {
                 }
                 if let f = route.from {
                     map.addAnnotation(EndpointAnnotation(coordinate: f, label: "発", title: "出発地"))
+                    all.append(MKMapPoint(f))
                 }
                 if let t = route.to {
                     map.addAnnotation(EndpointAnnotation(coordinate: t, label: "着", title: "目的地"))
+                    all.append(MKMapPoint(t))
                 }
-                if all.count >= 2, c.zoomedPairID != pairSig {
-                    c.zoomedPairID = pairSig
+                if all.count >= 2 {
                     // 幅0の MKMapRect を union しても広がらない（片方が empty 扱いで消える）。
                     // 最小最大を自分で取る。
                     var minX = all[0].x, maxX = all[0].x, minY = all[0].y, maxY = all[0].y
@@ -142,10 +155,8 @@ struct MapScreen: UIViewRepresentable {
                         minX = min(minX, p.x); maxX = max(maxX, p.x)
                         minY = min(minY, p.y); maxY = max(maxY, p.y)
                     }
-                    let rect = MKMapRect(x: minX, y: minY,
-                                         width: max(maxX - minX, 1), height: max(maxY - minY, 1))
-                    map.setVisibleMapRect(rect, edgePadding: .init(top: 235, left: 48, bottom: 105, right: 80),
-                                          animated: true)
+                    c.pairBounds = MKMapRect(x: minX, y: minY,
+                                             width: max(maxX - minX, 1), height: max(maxY - minY, 1))
                 }
             }
         }
@@ -157,17 +168,15 @@ struct MapScreen: UIViewRepresentable {
                 ($0 as? RoutePolyline)?.isPair == false || ($0 as? RouteCasingPolyline)?.isPair == false
             })
             map.removeAnnotations(map.annotations.filter { $0 is SpotAnnotation })
+            c.courseBounds = nil
             if let course {
                 // 白い縁取りを下に敷く（グレーの地図と影の上でも線が読めるように）
                 map.addOverlays(course.routeCasing(), level: .aboveLabels)
                 map.addOverlays(course.routeOverlays(), level: .aboveLabels)
                 map.addAnnotations(course.spotAnnotations())
                 var coords = course.coordinates
-                if coords.count >= 2, c.zoomedCourseID != course.id {
-                    let rect = MKPolyline(coordinates: &coords, count: coords.count).boundingMapRect
-                    map.setVisibleMapRect(rect, edgePadding: .init(top: 160, left: 48, bottom: 105, right: 80),
-                                          animated: true)
-                    c.zoomedCourseID = course.id
+                if coords.count >= 2 {
+                    c.courseBounds = MKPolyline(coordinates: &coords, count: coords.count).boundingMapRect
                 }
             }
             // コースを切り替えた直後は、全体が入るように合わせた画角を
@@ -176,6 +185,7 @@ struct MapScreen: UIViewRepresentable {
             c.applySelection(on: map)
             c.routeSignature = routeSig
         }
+        c.frameRoute(on: map)
 
         // 選択中のスポット
         if c.selected != selectedIndex, course != nil {
@@ -193,13 +203,33 @@ struct MapScreen: UIViewRepresentable {
         private var basemap: RegionalBasemap?
         private var lastViewport: MKMapRect?
         var routeSignature: UUID?
-        var zoomedCourseID: UUID?
+        var courseBounds: MKMapRect?
         var selected: Int = -1
         var solarOverlay: RegionalSolarOverlay?
         var groundTextures: [RegionalGroundTexture.Key: RegionalGroundTexture] = [:]
+        var buildingRoofs: [RegionalBuildingRoof.Key: RegionalBuildingRoof] = [:]
         var pairSignature: UUID?
-        var zoomedPairID: UUID?
+        var pairBounds: MKMapRect?
+        private var routeFraming: (id: UUID, top: CGFloat)?
         init(_ parent: MapScreen) { self.parent = parent }
+
+        func frameRoute(on map: MKMapView) {
+            guard let id = pairSignature ?? routeSignature, let bounds = pairBounds ?? courseBounds else {
+                routeFraming = nil
+                return
+            }
+            guard map.bounds.height > 50 else { return }
+            let bottomOfControls = parent.controlsBottomY - map.convert(CGPoint.zero, to: nil).y
+            let minimumTop: CGFloat = pairSignature == nil ? 160 : 235
+            let top = min(map.bounds.height * 0.65, max(minimumTop, bottomOfControls + 24))
+            if let routeFraming, routeFraming.id == id, abs(routeFraming.top - top) < 4 { return }
+            routeFraming = (id, top)
+            DispatchQueue.main.async { [weak self, weak map] in
+                guard self?.routeFraming?.id == id, self?.routeFraming?.top == top, let map else { return }
+                map.setVisibleMapRect(bounds, edgePadding: .init(top: top, left: 48, bottom: 105, right: 80),
+                                      animated: true)
+            }
+        }
 
         func installBasemap(on map: MKMapView) {
             let key = RegionalBasemap.catalogKey(parent.catalog)
@@ -249,6 +279,9 @@ struct MapScreen: UIViewRepresentable {
             if let tile = overlay as? RegionalGroundTexture {
                 return RegionalGroundTextureRenderer(overlay: tile)
             }
+            if let roof = overlay as? RegionalBuildingRoof {
+                return RegionalBuildingRoofRenderer(overlay: roof)
+            }
             if let solar = overlay as? RegionalSolarOverlay {
                 return RegionalSolarRenderer(overlay: solar)
             }
@@ -259,9 +292,17 @@ struct MapScreen: UIViewRepresentable {
                 renderer.lineWidth = 1
                 return renderer
             }
+            if let casing = overlay as? ShortestCasingPolyline {
+                let r = MKPolylineRenderer(polyline: casing)
+                r.strokeColor = .white
+                r.lineWidth = 8
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
             if let short = overlay as? ShortestPolyline {
                 let r = MKPolylineRenderer(polyline: short)
-                r.strokeColor = UIColor(white: 0.42, alpha: 0.95)
+                r.strokeColor = UIColor(white: 0.28, alpha: 1)
                 r.lineWidth = 4
                 r.lineDashPattern = [10, 6]
                 r.lineCap = .round
@@ -277,7 +318,7 @@ struct MapScreen: UIViewRepresentable {
             }
             if let line = overlay as? RoutePolyline {
                 let r = MKPolylineRenderer(polyline: line)
-                r.strokeColor = Theme.routeBlueUI
+                r.strokeColor = line.isPair ? Theme.routeBlueUI : Theme.courseRouteUI
                 r.lineWidth = 7
                 r.lineCap = .round
                 r.lineJoin = .round
@@ -318,6 +359,7 @@ struct MapScreen: UIViewRepresentable {
 
 /// 種類で描き分けるための印
 final class ShortestPolyline: MKPolyline {}
+final class ShortestCasingPolyline: MKPolyline {}
 final class RouteCasingPolyline: MKPolyline {
     /// 2点間モードの線か（コースの線と取り違えて消さないための印）
     var isPair = false

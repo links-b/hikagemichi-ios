@@ -56,6 +56,7 @@ extension RegionalAPI {
             var retryDelay: Double = 1
             var submitted = false
             var finished = false
+            var recoveredMissingJob = false
             defer {
                 if submitted, !finished {
                     // 親タスクは中断済みでも、サーバーには同じジョブ ID で取り消しを送る。
@@ -102,6 +103,16 @@ extension RegionalAPI {
                     try await clock.sleep(until: min(deadline, clock.now + .seconds(retryAfter(http) ?? 1)))
                 default:
                     let body = try? JSONDecoder().decode(JobError.self, from: payload)
+                    if method == "GET", http.statusCode == 404, body?.error == "route_job_not_found",
+                       !recoveredMissingJob {
+                        // AWS can lose the job on a restart or when the source IP changes.
+                        // The same ID also reconnects to an existing request when possible.
+                        recoveredMissingJob = true
+                        method = "POST"
+                        destination = submissionURL
+                        await onProgress?(.submitting)
+                        continue
+                    }
                     if body?.status != "failed", [429, 503].contains(http.statusCode) {
                         let seconds = max(retryDelay, retryAfter(http) ?? 1)
                         try await clock.sleep(until: min(deadline, clock.now + .seconds(seconds)))

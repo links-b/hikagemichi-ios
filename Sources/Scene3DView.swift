@@ -4,10 +4,16 @@ import CoreLocation
 
 /// 経路 API の LineString を、その形を保ったまま 3D に重ねる。
 struct Scene3DRoute: Equatable {
+    enum Kind {
+        case shade
+        case course
+    }
+
     let coordinates: [CLLocationCoordinate2D]
+    let kind: Kind
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.coordinates.elementsEqual(rhs.coordinates) {
+        lhs.kind == rhs.kind && lhs.coordinates.elementsEqual(rhs.coordinates) {
             $0.latitude == $1.latitude && $0.longitude == $1.longitude
         }
     }
@@ -15,7 +21,7 @@ struct Scene3DRoute: Equatable {
     static func from(course: Course?, route: RouteComparison?) -> Self? {
         let coordinates = route != nil ? route?.shade?.coordinates : course?.coordinates
         guard let coordinates, coordinates.count >= 2 else { return nil }
-        return Self(coordinates: coordinates)
+        return Self(coordinates: coordinates, kind: route != nil ? .shade : .course)
     }
 }
 
@@ -318,20 +324,25 @@ private final class Scene3DCoordinator {
 
         var pending: [Scene3DTile] = []
         var seen: Set<String> = []
+        var ready: Set<String> = []
         let focus = frame.coordinate(x: viewport.focusX, z: viewport.focusZ)
         for tile in tiles.sorted(by: { $0.distance(to: focus) < $1.distance(to: focus) }) {
             guard seen.insert(tile.id).inserted else { continue }
-            if let key = tile.cacheKey, loadedTiles[tile.id]?.tile.cacheKey == key { continue }
-            removeTile(tile.id)
+            if let key = tile.cacheKey, loadedTiles[tile.id]?.tile.cacheKey == key {
+                ready.insert(tile.id)
+                continue
+            }
+            // Keep an already rendered tile visible while its replacement downloads.
             if let key = tile.cacheKey, let node = detachedTiles.object(forKey: key as NSString) {
                 detachedTiles.removeObject(forKey: key as NSString)
                 attachTile(tile, node: node)
+                ready.insert(tile.id)
             } else {
                 pending.append(tile)
             }
         }
         let total = wanted.count
-        status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+        status.summary = "\(title)・\(ready.count)/\(total)タイル"
 
         var firstError: Error?
         try await withThrowingTaskGroup(of: TileResult.self) { group in
@@ -344,6 +355,7 @@ private final class Scene3DCoordinator {
                     let node = try item.result.get().makeNode(frame: frame)
                     try Task.checkCancellation()
                     attachTile(item.tile, node: node)
+                    ready.insert(item.tile.id)
                 } catch {
                     try Task.checkCancellation()
                     if firstError == nil {
@@ -351,11 +363,11 @@ private final class Scene3DCoordinator {
                         status.issue = Self.description(error)
                     }
                 }
-                status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+                status.summary = "\(title)・\(ready.count)/\(total)タイル"
             }
         }
-        if loadedTiles.isEmpty, let firstError { throw firstError }
-        status.canRetry = loadedTiles.count < total
+        if ready.isEmpty, let firstError { throw firstError }
+        status.canRetry = ready.count < total
     }
 
     private func enqueue(_ tile: Scene3DTile, revision: UUID,
@@ -371,6 +383,7 @@ private final class Scene3DCoordinator {
     }
 
     private func attachTile(_ tile: Scene3DTile, node: SCNNode) {
+        removeTile(tile.id)
         assets.addChildNode(node)
         loadedTiles[tile.id] = LoadedTile(tile: tile, node: node)
     }
@@ -401,14 +414,14 @@ private final class Scene3DCoordinator {
         routeNode?.removeFromParentNode()
         routeNode = nil
         guard let route else { return }
-        let node = Self.routeOverlay(route.coordinates, frame: frame)
+        let node = Self.routeOverlay(route, frame: frame)
         scene.rootNode.addChildNode(node)
         routeNode = node
     }
 
-    private static func routeOverlay(_ coordinates: [CLLocationCoordinate2D], frame: Scene3DFrame) -> SCNNode {
+    private static func routeOverlay(_ route: Scene3DRoute, frame: Scene3DFrame) -> SCNNode {
         let node = SCNNode()
-        let points = coordinates.map(frame.placement)
+        let points = route.coordinates.map(frame.placement)
         var vertices: [SCNVector3] = []
         var indices: [UInt32] = []
         for (start, end) in zip(points, points.dropFirst()) {
@@ -431,7 +444,7 @@ private final class Scene3DCoordinator {
         let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)], elements: [elements])
         let material = SCNMaterial()
         material.lightingModel = .constant
-        material.diffuse.contents = Theme.routeBlueUI
+        material.diffuse.contents = route.kind == .shade ? Theme.routeBlueUI : Theme.courseRouteUI
         material.isDoubleSided = true
         geometry.materials = [material]
         node.geometry = geometry

@@ -21,11 +21,12 @@ struct ContentView: View {
     @State private var solarOverlay: RegionalSolarOverlay?
     @State private var solarWindow: RegionalSolarOverlay.Window?
     @State private var solarStatus: String?
-    /// 地面はチームが焼いた（ベイク済み）テクスチャだけを使う。切り替えは本人の指示で廃止。
-    private let showsGroundTextures = true
     @State private var groundViewport: RegionalGroundTexture.Viewport?
     @State private var groundTextures: [RegionalGroundTexture] = []
     @State private var groundStatus: String?
+    @State private var buildingRoofs: [RegionalBuildingRoof] = []
+    @State private var buildingStatus: String?
+    @State private var mapControlsBottomY: CGFloat = 0
     @State private var comparison: RouteComparison?
     @State private var routeError: String?
     @State private var routeLoading = false
@@ -33,6 +34,8 @@ struct ContentView: View {
     @State private var selectedSpot = 0
     @State private var showingSpot = false
     @State private var exploreCancelled = false
+    @State private var exploreDistanceM = 1500
+    @State private var canTryShorterWalk = false
     @State private var exploreTask: Task<Void, Never>?
     @State private var exploreError: String?
     @State private var exploreLoading = false
@@ -103,9 +106,11 @@ struct ContentView: View {
             } else {
                 MapScreen(course: mode == .course ? course : nil,
                           field: nil,
-                          groundTextures: showsGroundTextures ? groundTextures : [],
+                          groundTextures: groundTextures,
+                          buildingRoofs: buildingRoofs,
                           catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
+                          controlsBottomY: mapControlsBottomY,
                           selectedIndex: $selectedSpot,
                           onSpotSelected: { showingSpot = true },
                           onVisibleRectChange: { rect in
@@ -118,6 +123,9 @@ struct ContentView: View {
             }
             VStack(spacing: 0) {
                 topBar
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                        mapControlsBottomY = $0
+                    }
                 Spacer(minLength: 0)
                 if mode != .view3d {
                     ModeRail(mode: $mode)
@@ -203,6 +211,15 @@ struct ContentView: View {
             case .pair: pairResult
             case .course: courseResult
             case .view3d: EmptyView()
+            }
+            if Diagnostics.on, mode != .view3d {
+                resultCard {
+                    if let groundStatus { Text(groundStatus) }
+                    if let buildingStatus { Text(buildingStatus) }
+                    if let basemapError { Text("地図を取得できません（\(basemapError)）") }
+                }
+                .font(.caption2)
+                .foregroundStyle(Theme.inkSecondary)
             }
         }
         .padding(.horizontal, 16)
@@ -310,7 +327,7 @@ struct ContentView: View {
             if exploreLoading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(exploreJobStatus?.message ?? "日陰の散歩をつくっています…")
+                    Text(exploreJobStatus?.message ?? "周回ルートを探しています…")
                         .accessibilityIdentifier("walk-status")
                     Spacer()
                     Button("キャンセル") {
@@ -319,14 +336,25 @@ struct ContentView: View {
                     }
                 }
             } else if let course {
-                Text(course.name).font(.subheadline.bold())
+                HStack(spacing: 6) {
+                    Capsule()
+                        .fill(Theme.courseRoute)
+                        .frame(width: 16, height: 3)
+                        .accessibilityHidden(true)
+                    Text(course.name).font(.subheadline.bold())
+                }
                 Text(courseSummary(course)).font(.footnote)
                 Button("経由地") { showingSpot = true }
             } else if exploreError != nil || exploreCancelled {
                 Text(exploreError ?? "散歩の検索をキャンセルしました")
                     .accessibilityIdentifier("walk-status")
-                Button("もう一度探す", action: requestExplore)
-                    .disabled(location.coordinate == nil)
+                HStack {
+                    Button("もう一度探す") { requestExplore(distanceM: exploreDistanceM) }
+                    if canTryShorterWalk, exploreDistanceM > 1000 {
+                        Button("約1 kmで探す") { requestExplore(distanceM: 1000) }
+                    }
+                }
+                .disabled(location.coordinate == nil)
             } else if location.authorizationStatus == .denied || location.authorizationStatus == .restricted {
                 Text("散歩を探すには設定で位置情報を許可してください")
                     .accessibilityIdentifier("walk-status")
@@ -364,6 +392,8 @@ struct ContentView: View {
         solarStatus = nil
         groundTextures = []
         groundStatus = nil
+        buildingRoofs = []
+        buildingStatus = nil
         apiRevision = revision
         startExploreIfReady()
     }
@@ -413,10 +443,13 @@ struct ContentView: View {
             if mode == .view3d || groundViewport == nil {
                 groundStatus = nil
                 groundTextures = []
+                buildingRoofs = []
+                buildingStatus = nil
             }
             return
         }
         groundTextures.removeAll { !$0.boundingMapRect.intersects(request.viewport.rect) }
+        buildingRoofs.removeAll { !$0.boundingMapRect.intersects(request.viewport.rect) }
         groundStatus = "地面テクスチャの公開データを確認中…"
         do {
             try await Task.sleep(for: .milliseconds(350))
@@ -428,8 +461,10 @@ struct ContentView: View {
             }
         } catch {
             if !Task.isCancelled {
-                groundTextures = []
-                groundStatus = "地面テクスチャを取得できません（\(RegionalAPI.message(for: error))）"
+                let reason = RegionalAPI.message(for: error)
+                groundStatus = groundTextures.isEmpty
+                    ? "地面テクスチャを取得できません（\(reason)）"
+                    : "取得済みの地面テクスチャを表示中・更新できません（\(reason)）"
             }
         }
     }
@@ -437,21 +472,25 @@ struct ContentView: View {
     /// 版が公開中に入れ替わった時だけ、同じスロットの目録を取り直す。
     private func loadGroundTiles(slot: String, request: GroundRequest,
                                  revalidate: Bool) async throws -> Bool {
-        let assets = try await RegionalGroundTexture.catalog(slot: slot, viewport: request.viewport)
+        let catalog = try await RegionalGroundTexture.catalog(slot: slot, viewport: request.viewport)
         try Task.checkCancellation()
+        let assets = catalog.ground
+        async let roofs: Void = loadBuildingRoofs(catalog.buildings, revision: request.revision)
         guard !assets.isEmpty else {
+            await roofs
             throw RegionalAPI.Failure.unsupported("表示範囲に地面テクスチャはありません")
         }
         let keys = Set(assets.map(\.key))
-        let images = Set(keys.map(\.image))
-        groundTextures.removeAll { !images.contains($0.key.image) }
+        let tileIDs = Set(keys.map(\.image.tile))
+        // Keep the same map cell visible while a new slot, revision, or resolution loads.
+        groundTextures.removeAll { !tileIDs.contains($0.key.image.tile) }
         let existing = Set(groundTextures.map(\.key)).intersection(keys)
         let label = RegionalAPI.slotLabel(slot)
         var seen = existing
         let pending = assets.filter { seen.insert($0.key).inserted }
         var loaded = existing.count
         groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
-        return try await withThrowingTaskGroup(of: Result<RegionalGroundTexture, Error>.self) { group in
+        let needsRevalidation = try await withThrowingTaskGroup(of: Result<RegionalGroundTexture, Error>.self) { group in
             for asset in pending {
                 group.addTask {
                     do {
@@ -467,7 +506,7 @@ struct ContentView: View {
                 try Task.checkCancellation()
                 switch result {
                 case .success(let texture):
-                    groundTextures.removeAll { $0.key.image == texture.key.image }
+                    groundTextures.removeAll { $0.key.image.tile == texture.key.image.tile }
                     groundTextures.append(texture)
                     loaded += 1
                     groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
@@ -483,6 +522,42 @@ struct ContentView: View {
                 groundStatus = "地面テクスチャ \(loaded)/\(keys.count)タイル・\(RegionalAPI.message(for: firstError))"
             }
             return false
+        }
+        if needsRevalidation { return true }
+        await roofs
+        return false
+    }
+
+    private func loadBuildingRoofs(_ sources: [RegionalBuildingRoof.Source], revision: UUID) async {
+        guard !Task.isCancelled else { return }
+        let keys = Set(sources.map(\.key))
+        let tileIDs = Set(keys.map(\.tile))
+        buildingRoofs.removeAll { !tileIDs.contains($0.key.tile) }
+        guard !keys.isEmpty else {
+            buildingStatus = nil
+            return
+        }
+        var loaded = Set(buildingRoofs.map(\.key)).intersection(keys)
+        var requested = loaded
+        buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル"
+
+        await withTaskGroup(of: RegionalBuildingRoof?.self) { group in
+            for source in sources where requested.insert(source.key).inserted {
+                group.addTask {
+                    try? await RegionalBuildingRoof.load(source, revision: revision)
+                }
+            }
+            for await result in group {
+                guard !Task.isCancelled else { return }
+                guard let roof = result else { continue }
+                buildingRoofs.removeAll { $0.key.tile == roof.key.tile }
+                buildingRoofs.append(roof)
+                loaded.insert(roof.key)
+                buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル"
+            }
+        }
+        if !Task.isCancelled, loaded.count < keys.count {
+            buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル・一部を取得できませんでした"
         }
     }
 
@@ -519,6 +594,7 @@ struct ContentView: View {
         exploreLoading = false
         exploreError = nil
         exploreCancelled = false
+        canTryShorterWalk = false
         course = nil
         selectedSpot = 0
         showingSpot = false
@@ -527,12 +603,13 @@ struct ContentView: View {
     private func startExploreIfReady() {
         guard mode == .course, course == nil, !exploreLoading, exploreError == nil, !exploreCancelled,
               location.coordinate != nil else { return }
-        requestExplore()
+        requestExplore(distanceM: 1500)
     }
 
-    private func requestExplore() {
+    private func requestExplore(distanceM: Int) {
         guard let origin = location.coordinate else { return }
         clearExplore()
+        exploreDistanceM = distanceM
         let mode: RegionalAPI.ExploreMode = .loop
         exploreLoading = true
         exploreTask = Task {
@@ -544,16 +621,23 @@ struct ContentView: View {
                 }
             }
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: 1500, mode: mode) { status in
+                let route = try await RegionalAPI.explore(from: origin, distanceM: distanceM, mode: mode) { status in
                     if !Task.isCancelled { exploreJobStatus = status }
                 }
                 try Task.checkCancellation()
                 course = try Course(route: route, mode: mode)
             } catch {
                 if !Task.isCancelled {
-                    if (error as? RegionalAPI.Failure)?.code == "route_search_limit" {
-                        exploreError = "現在地付近で周回ルートを見つけられませんでした。"
-                    } else {
+                    switch (error as? RegionalAPI.Failure)?.code {
+                    case "route_search_limit":
+                        exploreError = "AWSの探索上限に達しました。"
+                        canTryShorterWalk = true
+                    case "walking_route_not_found":
+                        exploreError = "指定の距離で周回できる経路が見つかりませんでした。"
+                        canTryShorterWalk = true
+                    case "route_job_not_found":
+                        exploreError = "AWSから周回探索の結果を取得できませんでした。"
+                    default:
                         exploreError = RegionalAPI.message(for: error)
                     }
                 }
