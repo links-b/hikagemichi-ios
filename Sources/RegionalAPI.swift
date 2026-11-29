@@ -2,18 +2,11 @@ import Foundation
 import Security
 import CoreLocation
 
-/// チームの本番 API（EC2 Regional API）。
-///
-/// **第一候補**。ただし `https://regional-api.test` は私設CAの `.test` ホスト名で、
-/// ①クライアント証明書 ②私設ルートCAの信頼 ③DNS 解決 ④送信元IPの許可
-/// の4つが揃わないと一切つながらない。会場で揃う保証が無いので、
-/// **証明書が無ければ黙って第二候補（Lambda）へ落ちる**のが正しい動き。
-///
-/// ATS は有効のまま。証明書検証の無効化も `.test` 用の独自 TrustEvaluator も書かない。
+/// サーバーの信頼を OS で検証し、端末の Keychain にあるクライアント証明書で接続する。
 enum RegionalAPI {
 
     /// 差し替え可能にしておく（運営から別ホストを渡されたとき用）
-    static var host = "regional-api.test"
+    static let host = "tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com"
 
     /// Keychain に入れたクライアント識別情報のラベル
     static let identityLabel = "tech.gashin.hikagemichi.regional"
@@ -26,7 +19,7 @@ enum RegionalAPI {
 
     // MARK: - 在席確認
 
-    /// 端末に識別情報が入っているか。入っていなければ第二候補へ。
+    /// 端末に識別情報が入っているか。
     static var isEnrolled: Bool { identity() != nil }
 
     /// Keychain から `SecIdentity` を1つ引く。無ければ nil。
@@ -46,11 +39,13 @@ enum RegionalAPI {
 
     // MARK: - セッション
 
+    private static let sessionLock = NSLock()
     private static var cachedSession: URLSession?
-    private static var cachedDelegate: TokyoAPITLS?
 
     /// mTLS 専用のセッション。識別情報が無ければ nil（＝叩きに行かない）。
-    static func session() -> URLSession? {
+    private static func session() -> URLSession? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         if let cachedSession { return cachedSession }
         guard let id = identity() else { return nil }
         let delegate = TokyoAPITLS(host: host, identity: id)
@@ -59,15 +54,8 @@ enum RegionalAPI {
         config.timeoutIntervalForResource = timeout * 2
         config.waitsForConnectivity = false
         let s = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        cachedDelegate = delegate
         cachedSession = s
         return s
-    }
-
-    static func resetSession() {
-        cachedSession?.invalidateAndCancel()
-        cachedSession = nil
-        cachedDelegate = nil
     }
 
     // MARK: - URL 組み立て
@@ -88,7 +76,9 @@ enum RegionalAPI {
 
     // MARK: - 失敗の種類
 
-    enum Failure: Error, CustomStringConvertible {
+    enum Failure: LocalizedError, CustomStringConvertible {
+        var errorDescription: String? { description }
+
         case notEnrolled
         case transport(String)
         case http(Int, String?)
@@ -112,7 +102,10 @@ enum RegionalAPI {
         req.timeoutInterval = timeout
         let data: Data, resp: URLResponse
         do { (data, resp) = try await session.data(for: req) }
-        catch { throw Failure.transport(error.localizedDescription) }
+        catch {
+            try Task.checkCancellation()
+            throw Failure.transport(error.localizedDescription)
+        }
 
         guard let http = resp as? HTTPURLResponse else { throw Failure.transport("応答の形が違います") }
         if http.statusCode == 200 { return (data, http) }
@@ -121,8 +114,9 @@ enum RegionalAPI {
         let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
 
         if http.statusCode == 503, code == "walking_route_busy", !retriedOnce {
-            let after = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init) ?? 1
-            try? await Task.sleep(nanoseconds: UInt64(min(after, 3) * 1_000_000_000))
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            let delay = retryAfter.flatMap { $0.isFinite && $0 >= 0 ? min($0, 3) : nil } ?? 1
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             return try await get(url, retriedOnce: true)
         }
         throw Failure.http(http.statusCode, code)

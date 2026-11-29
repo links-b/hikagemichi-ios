@@ -12,7 +12,7 @@ struct ContentView: View {
     @State private var visibleRect: MKMapRect = .null
     @State private var liveShadeRatio: Double? = nil
     @State private var showCredits = false
-    @State private var apiSun: CoursesResponse.Sun? = nil
+    @State private var apiSunElevation: Double? = nil
     @State private var isLive = false
     @State private var fetchTask: Task<Void, Never>? = nil
     @State private var tier: DataTier = .bundled
@@ -34,13 +34,12 @@ struct ContentView: View {
         var label: String { self == .pair ? "2点間" : "散歩コース" }
     }
 
-    /// どこのデータで描いているか。1=チームの本番API、2=Lambda、3=同梱
+    /// 現在のコースの出典。
     enum DataTier: String {
-        case regional, lambda, bundled
+        case regional, bundled
         var label: String {
             switch self {
             case .regional: return "チームAPI"
-            case .lambda:   return "AWS"
             case .bundled:  return "端末のデータ"
             }
         }
@@ -276,36 +275,39 @@ struct ContentView: View {
 
     private func headlineText(_ r: RouteAPI.Response) -> String {
         if r.daylight == false { return "いまは夜間です（日なたはありません）" }
-        // サーバが作った1行をそのまま出す（言い換えない）
-        return r.comparison?.headline ?? "同じ道です（すでに日陰が最短）"
+        return r.headline
     }
 
     private func legLine(_ label: String, _ leg: RouteAPI.Leg, dashed: Bool) -> some View {
-        HStack(spacing: 8) {
+        let time = String(format: "%.1f", leg.minutes)
+        let shade = leg.shade_ratio.map { " / 日陰\(Int(($0 * 100).rounded()))%" } ?? ""
+        return HStack(spacing: 8) {
             Rectangle()
                 .fill(dashed ? Color(white: 0.42) : Theme.routeBlue)
                 .frame(width: 18, height: dashed ? 2 : 5)
                 .clipShape(Capsule())
-            Text("\(label) \(String(format: "%.1f", leg.minutes))分 / 日陰\(Int(((leg.shade_ratio ?? 0) * 100).rounded()))%")
+            Text("\(label) \(time)分\(shade)")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.ink)
             Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label)ルートは\(String(format: "%.1f", leg.minutes))分、日陰は\(Int(((leg.shade_ratio ?? 0) * 100).rounded()))パーセント")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label)ルート \(time)分\(shade)")
     }
 
     /// 連打しないよう、少し置いてから1回だけ取りに行く。
     private func requestRoute() {
         guard mode == .pair, let dest = destination else { return }
         routeTask?.cancel()
+        route = nil
+        routeError = nil
         let from = origin
         let at = Self.date(for: hour)
         routeTask = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             if Task.isCancelled { return }
             routeLoading = true
-            defer { routeLoading = false }
+            defer { if !Task.isCancelled { routeLoading = false } }
             let t0 = CFAbsoluteTimeGetCurrent()
             do {
                 let r = try await RouteAPI.fetch(from: from, to: dest.coordinate, at: at)
@@ -367,7 +369,7 @@ struct ContentView: View {
     }
 
     /// API が返した太陽高度を優先し、無ければ手元の計算値。
-    private var sunAltitude: Double { apiSun?.elevation_deg ?? shadowModel.field?.sun.altitudeDeg ?? 0 }
+    private var sunAltitude: Double { apiSunElevation ?? shadowModel.field?.sun.altitudeDeg ?? 0 }
 
     private var sunLabel: String {
         if sunAltitude <= 0 { return "夜間（太陽は地平線の下）" }
@@ -424,55 +426,32 @@ struct ContentView: View {
         }
     }
 
-    /// 二段構え（崩さない）:
-    /// 1. チームの Regional API（端末にクライアント証明書がある時だけ）
-    /// 2. AWS Lambda
-    /// 3. 同梱 courses.json（何もしない＝すでに描けている）
+    /// 接続に失敗した場合は、端末内のコースで続ける。
     private func refreshData() async {
-        if await refreshFromRegional() { return }
-        await fetchFromLambda()
-    }
-
-    /// 第一候補。証明書が無ければ叩きに行かずに false。
-    private func refreshFromRegional() async -> Bool {
-        guard RegionalAPI.isEnrolled else { return false }
         guard let base = course.flatMap({ c in repo.courses.first { $0.id == c.id } }) ?? course else {
-            return false
-        }
-        let slot = RegionalAPI.slotString(for: Self.date(for: hour))
-        do {
-            let plan = try await RegionalPlanner.plan(course: base, slot: slot)
-            course = base.overlayingRegional(plan)
-            shadeNotice = plan.comparable ? nil : plan.notComparableReason
-            if let e = plan.sunElevationDeg {
-                apiSun = CoursesResponse.Sun(elevation_deg: e, azimuth_deg: 0, daylight: plan.daylight)
-            }
-            tier = .regional
-            isLive = true
-            return true
-        } catch {
-            print("[RegionalAPI] 第一候補に届きません。AWS に落とします: \(error)")
-            return false
-        }
-    }
-
-    /// 第二候補。
-    private func fetchFromLambda() async {
-        let at = Self.date(for: hour)
-        let here = location.coordinate
-        guard let resp = await repo.refreshFromAPI(lat: here.latitude, lon: here.longitude, at: at) else {
-            isLive = false
-            tier = .bundled
-            shadeNotice = nil
             return
         }
-        apiSun = resp.sun
-        isLive = true
-        tier = .lambda
-        shadeNotice = nil
-        if let id = course?.id, let fresh = repo.courses.first(where: { $0.id == id }) {
-            course = fresh
+        if RegionalAPI.isEnrolled {
+            let slot = RegionalAPI.slotString(for: Self.date(for: hour))
+            do {
+                let plan = try await RegionalPlanner.plan(course: base, slot: slot)
+                guard !Task.isCancelled, course?.id == base.id else { return }
+                course = base.overlayingRegional(plan)
+                shadeNotice = plan.comparable ? nil : plan.notComparableReason
+                apiSunElevation = plan.sunElevationDeg
+                tier = .regional
+                isLive = true
+                return
+            } catch {
+                print("[RegionalAPI] コースを更新できません: \(error)")
+            }
         }
+        guard !Task.isCancelled, course?.id == base.id else { return }
+        course = base
+        apiSunElevation = nil
+        isLive = false
+        tier = .bundled
+        shadeNotice = nil
     }
 
     // MARK: - 動き

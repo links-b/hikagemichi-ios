@@ -88,8 +88,8 @@ struct MapScreen: UIViewRepresentable {
         // 2点間（最短 vs 日陰）
         let pairSig = route.map { r in
             "\(r.from?.lat ?? 0),\(r.from?.lon ?? 0)>\(r.to?.lat ?? 0),\(r.to?.lon ?? 0)/"
-            + "\(r.shortest?.polyline.count ?? 0)/\(r.shady?.shade_points?.count ?? 0)/"
-            + (r.comparison?.headline ?? "")
+            + "\(r.shortest?.coordinates.count ?? 0)/\(r.shady?.shade_points?.count ?? 0)/"
+            + r.headline
         } ?? "-"
         if c.pairSignature != pairSig {
             c.pairSignature = pairSig
