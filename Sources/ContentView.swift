@@ -65,8 +65,8 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分、"
-                    + "\(timeLabel)時点の日陰率\(Fmt.percent(shadeRatio(course)))、太陽高度\(Int(sunAltitude.rounded()))度。"
+                .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分。"
+                    + "\(shadeSpeech(course))。太陽高度\(Int(sunAltitude.rounded()))度。"
                     + (isLive ? "最新のデータです。" : "端末に入っているデータです。"))
             }
             Spacer(minLength: 0)
@@ -161,10 +161,24 @@ struct ContentView: View {
         c.shade_ratio_now ?? liveShadeRatio ?? c.shade_ratio
     }
 
+    /// 太陽が低いときは率を出さない（日没前後はどこも日陰で、数字に意味が無い）
+    private var isLowSun: Bool { sunAltitude < 5 }
+
     private func summaryLine(_ c: Course) -> String {
-        "\(Fmt.meters(Double(c.distance_m)))・\(c.duration_min)分・"
-            + "日陰率 \(Fmt.percent(shadeRatio(c)))（\(timeLabel)）"
-            + (isLive ? "" : "・端末のデータ")
+        let head = "\(Fmt.meters(Double(c.distance_m)))・\(c.duration_min)分・"
+        let shade = isLowSun
+            ? "日没前後でどこも日陰（\(timeLabel)）"
+            : "日陰率 \(Fmt.percent(shadeRatio(c)))（\(timeLabel)）"
+        return head + shade + (isLive ? "" : "・端末のデータ")
+    }
+
+    private func shadeSpeech(_ c: Course) -> String {
+        if isLowSun { return "\(timeLabel)は日没前後で、どこも日陰です" }
+        var t = "\(timeLabel)時点の日陰率\(Fmt.percent(shadeRatio(c)))"
+        if let center = c.shade_ratio_centerline_now {
+            t += "。道の中心だけで見ると\(Fmt.percent(center))"
+        }
+        return t
     }
 
     // MARK: - API

@@ -10,11 +10,19 @@ final class CourseRepository {
     /// API から取れた鮮度のよいデータを持っているか
     private(set) var isLive = false
     private(set) var buildings: [Building] = []
+    /// 出典の1行（運営の必須要件）と写真ごとのクレジット
+    private(set) var attribution: String? = nil
+    private(set) var photoCredits: [String: PhotoCredit] = [:]
+    private(set) var buildingsSource: String? = nil
+    private(set) var buildingsCount: Int? = nil
 
     private init() { loadBundled() }
 
     private func loadBundled() {
-        courses = Self.decode(CourseFile.self, from: "courses")?.courses ?? []
+        let file = Self.decode(CourseFile.self, from: "courses")
+        courses = file?.courses ?? []
+        attribution = file?.attribution
+        photoCredits = file?.photo_credits ?? [:]
         buildings = Self.decode(BuildingFile.self, from: "buildings")?.buildings ?? []
     }
 
@@ -52,13 +60,36 @@ final class CourseRepository {
             }
             let decoded = try JSONDecoder().decode(CoursesResponse.self, from: data)
             guard !decoded.courses.isEmpty else { return nil }
-            courses = decoded.courses
+            courses = merge(api: decoded.courses)
+            if let a = decoded.attribution { attribution = a }
+            if let pc = decoded.photo_credits, !pc.isEmpty { photoCredits = pc }
+            buildingsSource = decoded.buildings_source
+            buildingsCount = decoded.buildings_count
             isLive = true
             return decoded
         } catch {
             print("[CourseRepository] API に届きません。同梱データで続けます: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// API のデータが古い配信のままだと、手元の新しいコースを壊してしまう。
+    /// 「同じ経路だと確認できたコースだけ」日陰の値を受け取り、それ以外は手元のまま。
+    private func merge(api: [Course]) -> [Course] {
+        let byID = Dictionary(uniqueKeysWithValues: api.map { ($0.id, $0) })
+        var stale = 0
+        var merged = courses.map { local -> Course in
+            guard let remote = byID[local.id] else { return local }
+            guard local.describesSameRoute(as: remote) else { stale += 1; return local }
+            return local.overlayingShade(from: remote)
+        }
+        // 手元に無いコースが API にあれば足す（将来コースが増えたとき用）
+        let known = Set(courses.map(\.id))
+        merged.append(contentsOf: api.filter { !known.contains($0.id) })
+        if stale > 0 {
+            print("[CourseRepository] API のコース \(stale) 本が手元のデータと噛み合いません（配信が古い可能性）。その分は端末のデータで描きます")
+        }
+        return merged
     }
 
     static func meters(_ lat1: Double, _ lon1: Double, _ lat2: Double, _ lon2: Double) -> Double {

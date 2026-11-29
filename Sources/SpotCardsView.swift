@@ -33,6 +33,12 @@ private struct SpotCard: View {
     let number: Int
     let isSelected: Bool
 
+    /// 出発地点のように説明が無いスポットでは、コースの紹介文で埋める（空白のカードを作らない）
+    private var description: String? {
+        if let n = spot.note, !n.isEmpty { return n }
+        return number == 1 ? course.summary : nil
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             SpotPhoto(name: spot.photo)
@@ -41,7 +47,7 @@ private struct SpotCard: View {
                     .font(.headline)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(2)
-                if let note = spot.note, !note.isEmpty {
+                if let note = description, !note.isEmpty {
                     Text(note)
                         .font(.subheadline)
                         .foregroundStyle(Theme.inkSecondary)
@@ -64,24 +70,23 @@ private struct SpotCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .shadow(color: .black.opacity(0.07), radius: 6, y: 2)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("スポット\(number)、\(spot.name)。\(spot.note ?? "")。"
+        .accessibilityLabel("スポット\(number)、\(spot.name)。\(description ?? "")。"
             + "\(Fmt.minutes(course.walkMinutes(to: spot)))、\(Fmt.meters(course.distanceAlongRoute(to: spot)))")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
-/// 写真が無いときはグレーの箱。大きさは必ず同じ。
+/// 写真が無いとき・読み込めないときはグレーの箱。大きさは必ず同じなので崩れない。
 private struct SpotPhoto: View {
     let name: String?
 
-    private var image: UIImage? {
+    /// 同梱していればそれを使う（オフラインでも出る）
+    private var bundled: UIImage? {
         guard let name else { return nil }
         let stem = (name as NSString).deletingPathExtension
         if let img = UIImage(named: name) ?? UIImage(named: stem) { return img }
         for ext in ["jpg", "jpeg", "png"] {
-            if let url = Bundle.main.url(forResource: stem, withExtension: ext,
-                                         subdirectory: "Resources/Photos")
-                ?? Bundle.main.url(forResource: stem, withExtension: ext, subdirectory: "Photos")
+            if let url = Bundle.main.url(forResource: stem, withExtension: ext, subdirectory: "Photos")
                 ?? Bundle.main.url(forResource: stem, withExtension: ext),
                let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
                 return img
@@ -92,17 +97,31 @@ private struct SpotPhoto: View {
 
     var body: some View {
         ZStack {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let bundled {
+                Image(uiImage: bundled).resizable().scaledToFill()
+            } else if let url = API.photoURL(name) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image): image.resizable().scaledToFill()
+                    default: placeholder          // 読み込み中も失敗も同じ無地（潰れない）
+                    }
+                }
             } else {
-                Theme.placeholder
-                Image(systemName: "photo")
-                    .font(.title3)
-                    .foregroundStyle(Color(white: 0.62))
+                placeholder
             }
         }
         .frame(width: 92, height: 104)
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        ZStack {
+            Theme.placeholder
+            Image(systemName: "photo")
+                .font(.title3)
+                .foregroundStyle(Color(white: 0.62))
+        }
     }
 }

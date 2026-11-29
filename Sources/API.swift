@@ -6,7 +6,16 @@ enum API {
     static let base = URL(string: "https://2xcwu4bzogooc45evuqbh2yweq0obscl.lambda-url.ap-northeast-1.on.aws")!
 
     /// これを超えたら待たずに同梱データで描く。オフラインでも必ず動く。
-    static let timeout: TimeInterval = 2.0
+    /// 影の計算が PLATEAU 8万棟になって応答が約1秒なので、少し余裕を持たせる。
+    static let timeout: TimeInterval = 3.5
+
+    /// スポットの写真（1024px）。`photo` はファイル名だけなのでここに繋ぐ。
+    static let photoBase = URL(string: "https://hikagemichi-assets-477797644669.s3.ap-northeast-1.amazonaws.com/photos/")!
+
+    static func photoURL(_ name: String?) -> URL? {
+        guard let name, !name.isEmpty else { return nil }
+        return photoBase.appendingPathComponent(name)
+    }
 
     static func coursesURL(lat: Double, lon: Double, at date: Date?) -> URL {
         var c = URLComponents(url: base.appendingPathComponent("/v1/courses"),
@@ -43,5 +52,8 @@ struct CoursesResponse: Decodable {
     let requested_at_jst: String?
     let sun: Sun?
     let attribution: String?
+    let photo_credits: [String: PhotoCredit]?
+    let buildings_source: String?
+    let buildings_count: Int?
     let courses: [Course]
 }
