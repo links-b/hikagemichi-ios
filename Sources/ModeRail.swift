@@ -16,10 +16,7 @@ struct ModeRail: View {
         VStack(spacing: 0) {
             ForEach(Array(ContentView.Mode.allCases.enumerated()), id: \.element.id) { i, m in
                 if i > 0 {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(height: 0.5)
-                        .padding(.horizontal, 10)
+                    PanelDivider(inset: 10).padding(.trailing, 10)
                 }
                 Button { mode = m } label: { item(m, on: m == mode) }
                     .buttonStyle(.plain)
@@ -27,11 +24,8 @@ struct ModeRail: View {
                     .accessibilityAddTraits(m == mode ? [.isButton, .isSelected] : [.isButton])
             }
         }
-        .frame(width: 58)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .frame(width: 60)
+        .floatingPanel()
     }
 
     private func item(_ m: ContentView.Mode, on: Bool) -> some View {
@@ -45,10 +39,10 @@ struct ModeRail: View {
             }
         }
         .foregroundStyle(on ? Color.white : Theme.ink)
-        .frame(width: 58, height: 54)
+        .frame(width: 60, height: 56)
         .background {
             if on {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.floatRadius - 5, style: .continuous)
                     .fill(Theme.routeBlue)
                     .padding(4)
             }
@@ -60,8 +54,10 @@ struct ModeRail: View {
     @ViewBuilder
     private func glyph(_ m: ContentView.Mode, on: Bool) -> some View {
         switch m {
-        case .pair:   PairGlyph()
-        case .course: LoopGlyph()
+        // Canvas は `.primary` を**その時の配色のまま**描くので、選んで青地になっても
+        // 黒いままだった。線の色は呼び出し側から渡す（白地＝黒／青地＝白）。
+        case .pair:   PairGlyph(tint: on ? .white : Theme.ink)
+        case .course: LoopGlyph(tint: on ? .white : Theme.ink)
         case .view3d:
             Text("3D")
                 .font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -72,6 +68,7 @@ struct ModeRail: View {
 
 /// 出発の丸から行き先の丸へ、ひと曲がりして伸びる線。
 private struct PairGlyph: View {
+    var tint: Color
     var body: some View {
         Canvas { ctx, size in
             let w = size.width, h = size.height
@@ -82,21 +79,21 @@ private struct PairGlyph: View {
             line.addCurve(to: b,
                           control1: CGPoint(x: w * 0.22, y: h * 0.30),
                           control2: CGPoint(x: w * 0.78, y: h * 0.70))
-            ctx.stroke(line, with: .color(.primary),
+            ctx.stroke(line, with: .color(tint),
                        style: StrokeStyle(lineWidth: 2, lineCap: .round))
             // 出発は輪、行き先は塗りつぶし（どちらが「いま居る所」か分かるように）
             let r: CGFloat = 3.6
             ctx.stroke(Path(ellipseIn: CGRect(x: a.x - r, y: a.y - r, width: r * 2, height: r * 2)),
-                       with: .color(.primary), lineWidth: 2)
+                       with: .color(tint), lineWidth: 2)
             ctx.fill(Path(ellipseIn: CGRect(x: b.x - r, y: b.y - r, width: r * 2, height: r * 2)),
-                     with: .color(.primary))
+                     with: .color(tint))
         }
-        .foregroundStyle(.primary)
     }
 }
 
 /// 出発点から出て、ぐるっと回って同じ所に戻る輪。
 private struct LoopGlyph: View {
+    var tint: Color
     var body: some View {
         Canvas { ctx, size in
             let w = size.width, h = size.height
@@ -106,7 +103,7 @@ private struct LoopGlyph: View {
                         radius: rect.width / 2,
                         startAngle: .degrees(70), endAngle: .degrees(390),
                         clockwise: false)
-            ctx.stroke(loop, with: .color(.primary),
+            ctx.stroke(loop, with: .color(tint),
                        style: StrokeStyle(lineWidth: 2, lineCap: .round))
             // 輪の切れ目に矢じり（進む向き）
             var head = Path()
@@ -115,13 +112,12 @@ private struct LoopGlyph: View {
             head.move(to: CGPoint(x: tip.x - 4.2, y: tip.y - 1.2))
             head.addLine(to: tip)
             head.addLine(to: CGPoint(x: tip.x - 0.6, y: tip.y - 4.6))
-            ctx.stroke(head, with: .color(.primary),
+            ctx.stroke(head, with: .color(tint),
                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             // 発着点
             ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 2.6, y: rect.maxY - 2.6,
                                             width: 5.2, height: 5.2)),
-                     with: .color(.primary))
+                     with: .color(tint))
         }
-        .foregroundStyle(.primary)
     }
 }

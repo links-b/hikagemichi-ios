@@ -8,27 +8,19 @@ struct SpotDetailView: View {
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $index) {
-                ForEach(Array(course.spots.enumerated()), id: \.offset) { offset, spot in
-                    VStack(alignment: .leading, spacing: 16) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.system(size: 60))
-                            .foregroundStyle(Theme.routeBlue)
-                            .accessibilityHidden(true)
-                        Text(spot.name)
-                            .font(.largeTitle.bold())
-                            .accessibilityAddTraits(.isHeader)
-                        if let note = spot.note, !note.isEmpty {
-                            Text(note).font(.body)
+            GeometryReader { geometry in
+                TabView(selection: $index) {
+                    ForEach(Array(course.spots.enumerated()), id: \.offset) { offset, spot in
+                        VStack(spacing: 0) {
+                            illustration
+                                .frame(height: geometry.size.height * 0.52)
+                            information(spot, at: offset)
                         }
+                        .tag(offset)
                     }
-                    .foregroundStyle(Theme.ink)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .padding(32)
-                    .tag(offset)
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .background(Theme.surface)
             .navigationTitle("経由地")
             .navigationBarTitleDisplayMode(.inline)
@@ -47,5 +39,39 @@ struct SpotDetailView: View {
                 }
             }
         }
+    }
+
+    private var illustration: some View {
+        ZStack {
+            Theme.surfaceMuted
+            Image(systemName: "mappin.circle.fill")
+                .font(.system(size: 88))
+                .foregroundStyle(Theme.routeBlue)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func information(_ spot: Spot, at offset: Int) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if course.spots.count > 1 {
+                    Text("\(offset + 1) / \(course.spots.count)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.inkSecondary)
+                        .accessibilityLabel("経由地 \(course.spots.count) 件中 \(offset + 1) 件目")
+                }
+                Text(spot.name)
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let note = spot.note, !note.isEmpty {
+                    Text(note).font(.body)
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+        }
+        .background(Theme.surface)
     }
 }

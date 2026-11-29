@@ -12,7 +12,7 @@ final class DemoFlowUITests: XCTestCase {
         XCTAssertFalse(destination.exists)
 
         app.buttons["散歩コース"].tap()
-        XCTAssertTrue(app.buttons["この距離で散歩を作る"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["現在地から"].waitForExistence(timeout: 10))
 
         app.buttons["2点間のルート"].tap()
         XCTAssertTrue(destination.waitForExistence(timeout: 10))
@@ -35,23 +35,28 @@ final class DemoFlowUITests: XCTestCase {
         shoot("regional-route")
     }
 
-    func testCoursesAndExplore() throws {
+    func testWalkModeStartsFromCurrentLocationAutomatically() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
         let courseTab = app.buttons["散歩コース"]
         XCTAssertTrue(courseTab.waitForExistence(timeout: 15))
         courseTab.tap()
-        let make = app.buttons["この距離で散歩を作る"]
-        XCTAssertTrue(make.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["ぐるっと一周の散歩"].exists)
-        XCTAssertFalse(app.staticTexts["片道の散歩"].exists)
 
-        try selectPlace("麻布台ヒルズ", using: app.buttons["出発地を選ぶ"], in: app)
-        app.buttons["片道"].tap()
-        make.tap()
-        XCTAssertTrue(app.staticTexts["片道の散歩"].waitForExistence(timeout: 30), app.debugDescription)
-        XCTAssertFalse(app.staticTexts["ぐるっと一周の散歩"].exists)
+        XCTAssertTrue(app.staticTexts["現在地から"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["出発地を選ぶ"].exists)
+        XCTAssertFalse(app.buttons["この距離で散歩を作る"].exists)
+        XCTAssertFalse(app.sliders["散歩の距離"].exists)
+        XCTAssertFalse(app.buttons["片道"].exists)
+
+        // GPS state, enrollment and Regional API availability vary across simulators.
+        // Walking mode should always show its state or a completed loop without another tap.
+        let status = app.staticTexts["walk-status"]
+        let loop = app.staticTexts["ぐるっと一周の散歩"]
+        let feedback = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists || loop.exists
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [feedback], timeout: 10), .completed, app.debugDescription)
         shoot("regional-explore")
     }
 
@@ -70,6 +75,11 @@ final class DemoFlowUITests: XCTestCase {
     func testLoadsTheVisibleGroundTextureTiles() throws {
         let app = XCUIApplication()
         app.launch()
+        let mapData = app.buttons["地図データ"]
+        XCTAssertTrue(mapData.waitForExistence(timeout: 10))
+        mapData.tap()
+        XCTAssertTrue(app.switches["ベイク済み地面テクスチャ"].waitForExistence(timeout: 10))
+
         let status = app.staticTexts.matching(NSPredicate(
             format: "label BEGINSWITH %@ AND label CONTAINS %@", "地面テクスチャ ", "タイル")).firstMatch
         if !status.waitForExistence(timeout: 18) {
