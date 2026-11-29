@@ -2,6 +2,8 @@ import SwiftUI
 
 struct CreditsView: View {
     @Environment(\.dismiss) private var dismiss
+    /// チームAPI が返した帰属表示。**サーバの文字列をそのまま出す**（自分で書き換えない）
+    @State private var serverAttribution: [String] = []
 
     var body: some View {
         NavigationStack {
@@ -16,6 +18,9 @@ struct CreditsView: View {
                     section("イベント", ["LINKS:POWER of DATA x DATA 2026ハッカソンイベント",
                                      "国土交通省 Project LINKS"])
                     section("データの出典", dataSources)
+                    if !serverAttribution.isEmpty {
+                        section("チームAPI が返した帰属表示", serverAttribution)
+                    }
                     section("チーム", ["ヒカゲミチ"])
                     photoCreditsSection
                     Text("本アプリは上記データを加工して作成したものであり、各提供者が内容を保証するものではありません。")
@@ -33,10 +38,25 @@ struct CreditsView: View {
                     Button("閉じる") { dismiss() }
                 }
             }
+            .task { await loadServerAttribution() }
         }
     }
 
     private var repo: CourseRepository { .shared }
+
+    /// 証明書が入っている時だけ、チームAPI の帰属表示を取って**そのまま**並べる。
+    /// 取れなければ何も足さない（同梱の1行だけで成り立つようにしてある）。
+    private func loadServerAttribution() async {
+        guard RegionalAPI.isEnrolled, serverAttribution.isEmpty else { return }
+        guard let c = try? await RegionalAPI.plateauTiles() else { return }
+        var lines: [String] = []
+        if let a = c.attribution { lines.append(a) }
+        if let l = c.street_object_layer {
+            if let a = l.attribution { lines.append(a) }
+            if let lic = l.openstreetmap_license { lines.append(lic) }
+        }
+        serverAttribution = lines
+    }
 
     private var dataSources: [String] {
         var lines = [

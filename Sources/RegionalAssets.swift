@@ -61,14 +61,33 @@ extension RegionalAPI {
             let etag: String?
             let path: String?
         }
+        /// 2026-11-29（PR #68）から増えた、麻布台の地物（横断歩道・階段・信号・出入口・
+        /// 駅出口・エレベーター・多機能トイレ）を PLATEAU のメッシュに載せた層の素性。
+        struct StreetObjectLayer: Decodable {
+            let id: String?
+            let source: String?
+            let source_revision: String?
+            let attribution: String?
+            let geometry: String?
+            let vertical_reference: String?
+            let openstreetmap_license: String?
+            let placement: String?
+            let osm_pbf_sha256: String?
+        }
+
         struct Tile: Decodable {
             /// 8桁のメッシュコード（**文字列**。数値で持つと先頭の0が消える）
             let id: String
             let bounds: [Double]?
+            /// **メッシュのアンカー**（WGS84 `[経度, 緯度]`）。
+            /// 2026-11-29 までは「タイル北西角」だったが、**タイル境界が広がっても
+            /// 動かない点**に意味が変わった。置き場所にはこちらを使う。
             let origin: [Double]?
-            /// タイル北西角の、東京ローカル平面での位置 `[east, south]`（メートル）
+            /// 同じアンカーの、東京ローカル平面での位置 `[east, south]`（メートル）
             let origin_world_m: [Double]?
             let buildings: Int?
+            /// そのタイルに載っている地物の件数（PR #68 から・無いタイルもある）
+            let street_objects: Int?
             let lods: [String: LOD]?
             let building_plans: Plans?
         }
@@ -84,6 +103,8 @@ extension RegionalAPI {
         let vertical_reference: String?
         let world_crs: String?
         let world_origin: [Double]?
+        /// 地物の層（PR #68）。出典の文字列は**そのまま画面に出す**（書き換えない）
+        let street_object_layer: StreetObjectLayer?
         let tiles: [Tile]
     }
 
@@ -477,7 +498,9 @@ extension RegionalAPI {
         await ok("/v1/plateau/tiles") {
             let c = try await plateauTiles(bbox: BBox(west: 139.735, south: 35.655, east: 139.75, north: 35.67))
             tile = c.tiles.first?.id
+            let objs = c.tiles.compactMap { $0.street_objects }.reduce(0, +)
             return "\(c.tiles.count)枚 先頭 \(c.tiles.first?.id ?? "-") 棟数 \(c.tiles.first?.buildings ?? 0)"
+                + " 地物 計\(objs)件 層 \(c.street_object_layer?.id ?? "-")"
         }
         await ok("/v1/plateau/mesh") {
             guard let tile else { return "タイルが無いので省略" }
