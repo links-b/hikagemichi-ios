@@ -14,6 +14,21 @@ struct ContentView: View {
     @State private var apiSun: CoursesResponse.Sun? = nil
     @State private var isLive = false
     @State private var fetchTask: Task<Void, Never>? = nil
+    @State private var tier: DataTier = .bundled
+    /// 「比べられませんでした」の1行（0% と出さないため）
+    @State private var shadeNotice: String? = nil
+
+    /// どこのデータで描いているか。1=チームの本番API、2=Lambda、3=同梱
+    enum DataTier: String {
+        case regional, lambda, bundled
+        var label: String {
+            switch self {
+            case .regional: return "チームAPI"
+            case .lambda:   return "AWS"
+            case .bundled:  return "端末のデータ"
+            }
+        }
+    }
 
     private let repo = CourseRepository.shared
 
@@ -36,13 +51,15 @@ struct ContentView: View {
             await recomputeShadows()
             // デモ・スクリーンショット用: 起動直後にコースを1本選んだ状態にする
             if ProcessInfo.processInfo.arguments.contains("-autocourse") { pickCourse() }
-            await fetchFromAPI()
+            await refreshData()
         }
         .onChange(of: hour) { _, _ in
-            Task { await recomputeShadows() }   // 手元の計算で即座に影を描き直す
-            scheduleFetch()                      // API の実測値はあとから上書きする
+            Task { await recomputeShadows() }   // ドラッグ中は手元の計算だけで描く
         }
-        .onChange(of: course?.id) { _, _ in Task { await recomputeRatio() } }
+        .onChange(of: course?.id) { _, _ in
+            Task { await recomputeRatio() }
+            scheduleFetch()      // 選び直したコースの実測を取りに行く
+        }
     }
 
     // MARK: - 上部
@@ -135,11 +152,24 @@ struct ContentView: View {
                         ? "太陽が低く、影が長すぎます"
                         : "太陽高度\(Int(sunAltitude.rounded()))度")
             }
-            Slider(value: $hour, in: 5...19, step: 0.25)
+            Slider(value: $hour, in: 5...19, step: 0.25) { editing in
+                // WAF が 60秒・同一IPあたり約100リクエストで効く。
+                // ドラッグ中は投げず、離した時だけ1回取りに行く。
+                if !editing { scheduleFetch() }
+            }
                 .tint(Color(white: 0.45))
                 .accessibilityLabel("時刻")
                 .accessibilityValue(timeLabel)
-                .accessibilityHint("動かすと建物の影が動きます")
+                .accessibilityHint("動かすと建物の影が動きます。指を離すと最新の実測を取りに行きます")
+            Text("「日陰」は直達日射が少ないこと。雲の影響も含みます。")
+                .font(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityLabel("この画面の日陰は、直達日射が少ないという意味です。雲の影響も含みます")
+            Text("© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
+                .font(.caption2)
+                .foregroundStyle(Color(white: 0.45))
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
         }
     }
 
@@ -152,6 +182,7 @@ struct ContentView: View {
     private var sunAltitude: Double { apiSun?.elevation_deg ?? sun?.altitudeDeg ?? 0 }
 
     private var sunLabel: String {
+        if sunAltitude <= 0 { return "夜間（太陽は地平線の下）" }
         if sunAltitude <= 3 { return "太陽が低く、影が長すぎます" }
         return "太陽高度 \(Int(sunAltitude.rounded()))°"
     }
@@ -166,14 +197,26 @@ struct ContentView: View {
 
     private func summaryLine(_ c: Course) -> String {
         let head = "\(Fmt.meters(Double(c.distance_m)))・\(c.duration_min)分・"
-        let shade = isLowSun
-            ? "日没前後でどこも日陰（\(timeLabel)）"
-            : "日陰率 \(Fmt.percent(shadeRatio(c)))（\(timeLabel)）"
-        return head + shade + (isLive ? "" : "・端末のデータ")
+        let shade: String
+        if let notice = shadeNotice {
+            shade = notice                       // 0% と出さない
+        } else if sunAltitude <= 0 {
+            shade = "夜間（\(timeLabel)）"
+        } else if isLowSun {
+            shade = "日没前後でどこも日陰（\(timeLabel)）"
+        } else if shadeRatio(c) == nil {
+            shade = "このデータでは比べられませんでした"
+        } else {
+            shade = "日陰率 \(Fmt.percent(shadeRatio(c)))（\(timeLabel)）"
+        }
+        return head + shade + "・" + tier.label
     }
 
     private func shadeSpeech(_ c: Course) -> String {
+        if let notice = shadeNotice { return notice }
+        if sunAltitude <= 0 { return "\(timeLabel)は夜間です" }
         if isLowSun { return "\(timeLabel)は日没前後で、どこも日陰です" }
+        guard shadeRatio(c) != nil else { return "このデータでは比べられませんでした" }
         var t = "\(timeLabel)時点の日陰率\(Fmt.percent(shadeRatio(c)))"
         if let center = c.shade_ratio_centerline_now {
             t += "。道の中心だけで見ると\(Fmt.percent(center))"
@@ -183,26 +226,62 @@ struct ContentView: View {
 
     // MARK: - API
 
-    /// スライダーを動かすたびに叩かないよう、少し置いてから1回だけ取りに行く。
+    /// 連打しないよう、少し置いてから1回だけ取りに行く。
     private func scheduleFetch() {
         fetchTask?.cancel()
         fetchTask = Task {
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
-            await fetchFromAPI()
+            await refreshData()
         }
     }
 
-    private func fetchFromAPI() async {
+    /// 二段構え（崩さない）:
+    /// 1. チームの Regional API（端末にクライアント証明書がある時だけ）
+    /// 2. AWS Lambda
+    /// 3. 同梱 courses.json（何もしない＝すでに描けている）
+    private func refreshData() async {
+        if await refreshFromRegional() { return }
+        await fetchFromLambda()
+    }
+
+    /// 第一候補。証明書が無ければ叩きに行かずに false。
+    private func refreshFromRegional() async -> Bool {
+        guard RegionalAPI.isEnrolled else { return false }
+        guard let base = course.flatMap({ c in repo.courses.first { $0.id == c.id } }) ?? course else {
+            return false
+        }
+        let slot = RegionalAPI.slotString(for: Self.date(for: hour))
+        do {
+            let plan = try await RegionalPlanner.plan(course: base, slot: slot)
+            course = base.overlayingRegional(plan)
+            shadeNotice = plan.comparable ? nil : plan.notComparableReason
+            if let e = plan.sunElevationDeg {
+                apiSun = CoursesResponse.Sun(elevation_deg: e, azimuth_deg: 0, daylight: plan.daylight)
+            }
+            tier = .regional
+            isLive = true
+            return true
+        } catch {
+            print("[RegionalAPI] 第一候補に届きません。AWS に落とします: \(error)")
+            return false
+        }
+    }
+
+    /// 第二候補。
+    private func fetchFromLambda() async {
         let at = Self.date(for: hour)
         let here = location.coordinate
         guard let resp = await repo.refreshFromAPI(lat: here.latitude, lon: here.longitude, at: at) else {
             isLive = false
+            tier = .bundled
+            shadeNotice = nil
             return
         }
         apiSun = resp.sun
         isLive = true
-        // いま選んでいるコースを、同じ id の新しい方（shade_points つき）に差し替える
+        tier = .lambda
+        shadeNotice = nil
         if let id = course?.id, let fresh = repo.courses.first(where: { $0.id == id }) {
             course = fresh
         }
@@ -212,7 +291,7 @@ struct ContentView: View {
 
     private func pickCourse() {
         let ranked = repo.rankedCourses(nearestTo: location.coordinate.latitude,
-                                  longitude: location.coordinate.longitude)
+                                        longitude: location.coordinate.longitude)
         guard !ranked.isEmpty else { return }
         // 近い順の上位3本のうち、いまの時刻でいちばん日陰の多いものを選ぶ。
         // 同じボタンをもう一度押したら次の候補に送る。
@@ -220,13 +299,16 @@ struct ContentView: View {
         if let current = course, let idx = pool.firstIndex(of: current) {
             course = pool[(idx + 1) % pool.count]
         } else {
-            let best = pool.max { a, b in
-                (ShadowEngine.shadeRatio(course: a, shadows: shadows) ?? a.shade_ratio ?? 0)
-                    < (ShadowEngine.shadeRatio(course: b, shadows: shadows) ?? b.shade_ratio ?? 0)
+            let polys = shadows
+            func score(_ c: Course) -> Double {
+                if let v = c.shade_ratio_now { return v }
+                if let v = ShadowEngine.shadeRatio(course: c, shadows: polys) { return v }
+                return c.shade_ratio ?? 0
             }
-            course = best ?? pool[0]
+            course = pool.max { score($0) < score($1) } ?? pool[0]
         }
         selectedSpot = 0
+        shadeNotice = nil
     }
 
     private func recomputeShadows() async {

@@ -36,12 +36,26 @@ xcb ... -derivedDataPath build test       # 押す→送る→スライダー→
 POI は `pointOfInterestFilter = .excludingAll` で全部落とし、`emphasisStyle: .muted` で無彩色にしている。
 Dynamic Type 対応、全要素に VoiceOver ラベル。
 
-## データの入口は1箇所
+## データの出どころは三段構え（崩さない）
 
-`Sources/CourseRepository.swift` だけ。エンドポイントは `Sources/API.swift` の定数1つ。
+| 段 | 相手 | いつ使うか | 入口 |
+|---|---|---|---|
+| 1 | チームの Regional API（EC2・mTLS） | 端末に**クライアント証明書がある時だけ** | `Sources/RegionalAPI.swift` / `RegionalPlanner.swift` |
+| 2 | 自前の AWS Lambda Function URL | 証明書が無い・つながらない・2.5秒で返らない | `Sources/API.swift` |
+| 3 | 同梱 `Resources/courses.json` | オフライン | `Sources/CourseRepository.swift` |
 
-1. 起動時に**同梱 JSON**（`Resources/courses.json`・`buildings.json`）を読む → オフラインでも必ず動く
-2. そのうえで API を叩き（3.5秒で諦める）、返ってきたら**日陰の値だけ**を重ねる
+第一候補 `https://regional-api.test` は**私設CAの `.test` ホスト名**で、
+①クライアント証明書 ②私設ルートCAの信頼 ③DNS 解決 ④送信元IPの許可 の
+**4つが揃わないと一切つながらない**。会場で揃う保証が無いので、
+**証明書が入った瞬間に本番へ切り替わり、無ければ黙って第二候補へ落ちる**形にしてある。
+`ATS は有効のまま`・証明書検証の無効化・`.test` 用の独自 TrustEvaluator は**書いていない**。
+証明書と鍵は repo に入れない（Keychain の `kSecClassIdentity`・ラベル
+`tech.gashin.hikagemichi.regional` から引く）。
+
+Regional API で使っているのは4つだけ:
+`GET /v1/routes/walking?...&profile=shade[&slot=]`（コースのスポット間を1脚ずつ・GeoJSON は**経度,緯度**の順）/
+`GET /v1/snapshots` / `GET /v1/samples`（線の塗り分け・**1回16点・最大4回=64点まで**、ラスタ全体は落とさない）/
+`GET /v1/places/search`。
 
 ## 罠（次に同じ壁で溶かさないため）
 
@@ -60,6 +74,14 @@ Dynamic Type 対応、全要素に VoiceOver ラベル。
 - **シミュレータの位置情報ダイアログは出たまま残る。** 共有のシミュレータを使うと前の
   ダイアログが被る。この repo は `.simdevice` に専用機の UDID を持っている。
 - **太陽高度が 5° を切ったら率を出さない。** 日没前後はどこも日陰で 100% になり、数字に意味が無い。
+- **`selection_state` が `compared` 以外なら日陰率を断言しない。** `no_daylight` /
+  `insufficient_data` / `no_comparable_alternative` / `sample_budget_exceeded` の時は
+  「このデータでは比べられませんでした」と出す。**0% と表示しない**
+  （`metrics.coverage_fraction["solar"] < 0.8` も同じ扱い）。
+- **WAF が 60秒・同一IPあたり約100リクエスト。** 時刻スライダーは**指を離した時だけ**投げ、
+  ドラッグ中は手元の計算で描く（`Slider(..., onEditingChanged:)`）。
+- **`503 walking_route_busy` だけ、示された遅延のあと1回だけ再試行する。** 連打しない。
+- **「日陰」と言い切らない。** 原意は**直達日射が少ない**（雲の減衰も含む）。画面に一文入れてある。
 
 ## 影の計算
 
@@ -80,3 +102,4 @@ LINKS:POWER of DATA x DATA 2026ハッカソンイベント／国土交通省 Pro
 
 - App Clip 化（UI は1つの Scene に閉じてあるので後から足せる）
 - 影の計算を手元でも PLATEAU 8万棟でやること（同梱は 188 棟のまま）
+- Regional API の実機確認（証明書が無いので**第二候補に落ちる経路しか通していない**）
