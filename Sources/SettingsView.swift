@@ -26,8 +26,9 @@ struct SettingsView: View {
                 hostSection
                 probeSection
                 telemetrySection
-                Section("この端末のデータ") {
-                    LabeledContent("地点（同梱）", value: "\(PlaceIndex.shared.count) 件")
+                Section("この端末のデータ（計算はしない）") {
+                    LabeledContent("散歩コース（同梱）",
+                                   value: "\(CourseRepository.shared.courses.count) 本")
                     LabeledContent("建物（PLATEAU）",
                                    value: CourseRepository.shared.buildingsCount.map { "\($0) 棟" } ?? "未読み込み")
                 }

@@ -108,13 +108,7 @@ struct ContentView: View {
             if ProcessInfo.processInfo.arguments.contains("-probeapi") {
                 Task { await RegionalAPI.probeAll() }
             }
-            if ProcessInfo.processInfo.arguments.contains("-benchsearch") {
-                Task.detached(priority: .userInitiated) { PlaceIndex.shared.bench() }
-            }
             if destination == nil { destination = defaultDestination }
-            // 影を先に焼いておく（押してから焼くと最初の1本だけ 1 秒以上待つ）
-            let warmFrom = origin, warmAt = Self.date(for: hour)
-            Task.detached(priority: .utility) { LocalRouter.prewarm(origin: warmFrom, at: warmAt) }
             requestRoute()
             await refreshData()
         }
@@ -579,8 +573,13 @@ struct ContentView: View {
         return String(format: "%d:%02d", h, m)
     }
 
-    /// API が返した太陽高度を優先し、無ければ手元の計算値。
-    private var sunAltitude: Double { apiSun?.elevation_deg ?? shadowModel.field?.sun.altitudeDeg ?? 0 }
+    /// 太陽高度は **API の `environment.sun_elevation_deg`** を使う。
+    /// 端末の天文計算（`SolarPosition`）は地図に描く影の見た目だけに使い、数字には出さない。
+    private var sunAltitude: Double {
+        comparison?.environment?.sun_elevation_deg
+            ?? apiSun?.elevation_deg
+            ?? shadowModel.field?.sun.altitudeDeg ?? 0
+    }
 
     private var sunLabel: String {
         if sunAltitude <= 0 { return "夜間（太陽は地平線の下）" }
@@ -588,9 +587,10 @@ struct ContentView: View {
         return "太陽高度 \(Int(sunAltitude.rounded()))°"
     }
 
-    /// API の実測値 → 手元の計算値 → データ同梱の基準値 の順。
+    /// API が出した実測値 → 同梱データの基準値。**端末では計算しない**
+    /// （2026-11-29 に経路と日陰の計算は API に寄せた）。
     private func shadeRatio(_ c: Course) -> Double? {
-        c.shade_ratio_now ?? liveShadeRatio ?? c.shade_ratio
+        c.shade_ratio_now ?? c.shade_ratio
     }
 
     /// 太陽が低いときは率を出さない（日没前後はどこも日陰で、数字に意味が無い）
@@ -700,8 +700,8 @@ struct ContentView: View {
         shadeNotice = nil
     }
 
-    /// 端末だけの経路検索（最短＋日陰）を何本か引いて実測する（`-benchroute`）。
-    /// サーバ経由だった時は約 0.9 秒だったので、それと比べるための数字。
+    /// 経路（最短＋日陰）を何本か引いて実測する（`-benchroute`）。
+    /// **API を連打するので、デモの前には走らせない**（429 request_budget_exhausted）。
     private func benchRoute() {
         let from = LocationProvider.venue
         let targets: [(String, CLLocationCoordinate2D)] = [
@@ -723,7 +723,7 @@ struct ContentView: View {
                                 r.shortest?.distanceM.map { Fmt.meters($0) } ?? "—",
                                 r.shade?.distanceM.map { Fmt.meters($0) } ?? "—"))
             }
-            Perf.log(Self.stat("端末だけの経路検索（影込み）", all))
+            Perf.log(Self.stat("ルート検索（チームAPI）", all))
         }
     }
 

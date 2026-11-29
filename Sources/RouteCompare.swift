@@ -4,13 +4,14 @@ import CoreLocation
 /// 「A→B を、最短と日陰で比べる」の結果。どの経路で取れたかを必ず持って回る。
 struct RouteComparison {
 
-    /// 出どころは2つだけ（自前AWSの段は 2026-11-29 に閉じた）
+    /// 出どころ。経路と検索は**チームAPI だけ**（2026-11-29 13:19 に端末内の計算を全部やめた）。
+    /// `bundled` は散歩が同梱コース4本に落ちた時だけ（データであって計算ではない）。
     enum Source: String {
-        case regional, onDevice
+        case regional, bundled
         var label: String {
             switch self {
             case .regional: return "チームAPI"
-            case .onDevice: return "端末のデータ"
+            case .bundled:  return "端末のデータ"
             }
         }
     }
@@ -66,39 +67,26 @@ enum RouteCompare {
         }
     }
 
-    /// 二段構え:
-    /// 1. チームの本番 API（端末にクライアント証明書がある時だけ）
-    /// 2. 端末の中だけで完結する計算（`LocalRouter`。**自前サーバは一切呼ばない**）
+    /// 経路は**チームAPI だけ**で出す。端末内で代わりに計算しない。
+    /// 取れない時は「取れませんでした」を理由つきで返す（黙って別の数字に差し替えない）。
     static func compare(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
                         at date: Date) async -> RouteComparison {
-        if RegionalAPI.isEnrolled {
-            do { return try await fromRegional(from: from, to: to, at: date) }
-            catch {
-                let m = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-                print("[RouteCompare] チームAPIに届きません。端末の中だけで出します: \(m)")
-                // 落ちた事は隠さないが、経路は端末で出す（デモが死なないように）
-                var r = await onDevice(from: from, to: to, at: date)
-                r.note = [r.note, "チームAPIには届きませんでした（" + m + "）"]
-                    .compactMap { $0 }.joined(separator: "・")
-                return r
-            }
+        guard RegionalAPI.isEnrolled else {
+            return RouteComparison(source: .regional,
+                                   headline: "経路を取れませんでした",
+                                   shortest: nil, shade: nil, environment: nil,
+                                   note: RegionalAPI.Failure.notEnrolled.description
+                                       + "。設定から .p12 を取り込むと使えます。",
+                                   from: from, to: to, slot: nil)
         }
-        return await onDevice(from: from, to: to, at: date)
-    }
-
-    /// 2段目。重いので背景で回す（影を焼くのが主な時間）。
-    private static func onDevice(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
-                                 at date: Date) async -> RouteComparison {
-        await Task.detached(priority: .userInitiated) {
-            do { return try LocalRouter.compare(from: from, to: to, at: date) }
-            catch {
-                return RouteComparison(source: .onDevice,
-                                       headline: "いまは経路を出せません",
-                                       shortest: nil, shade: nil, environment: nil,
-                                       note: (error as? LocalizedError)?.errorDescription ?? "\(error)",
-                                       from: from, to: to, slot: nil)
-            }
-        }.value
+        do { return try await fromRegional(from: from, to: to, at: date) }
+        catch {
+            let f = (error as? RegionalAPI.Failure) ?? RegionalAPI.classify(error)
+            return RouteComparison(source: .regional,
+                                   headline: "経路を取れませんでした",
+                                   shortest: nil, shade: nil, environment: nil,
+                                   note: f.description, from: from, to: to, slot: nil)
+        }
     }
 
     // MARK: - 1段目: チームの本番 API
@@ -274,7 +262,7 @@ enum Explorer {
             }
         }
         let c = bundledFallback()
-        return ExploreResult(source: .onDevice,
+        return ExploreResult(source: .bundled,
                              coordinates: c?.coordinates ?? [],
                              distanceM: c.map { Double($0.distance_m) },
                              durationS: c.map { Double($0.duration_min) * 60 },

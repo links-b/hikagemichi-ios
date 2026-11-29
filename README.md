@@ -421,6 +421,13 @@ xcrun simctl launch $SIM tech.gashin.hikagemichi.Clip \
 同梱データの1行:
 `© OpenStreetMap contributors / PLATEAU 2022 東京23区 / LINKS:POWER of DATA x DATA 2026ハッカソンイベント`
 
+> **2026-11-29 13:19 追記: 端末内の計算（A\* の経路探索・地点検索の索引・経路の日陰判定）は全部削除し、
+> 経路と検索はチームAPI 1本にしました。** 削ったのは `LocalRouter.swift` / `WalkGraph.swift` /
+> `PlaceIndex.swift` と同梱の `walkgraph.hkmg` / `places_local.json` と変換スクリプト2本。
+> **オフラインでは、行き先の検索も2点間の経路も出せません**（取れない時は理由を出します）。
+> 端末に残したのは**データだけ**＝散歩コース4本・写真11枚・PLATEAU の建物（地図の影と3D用）。
+> 以下の節は自前 AWS を閉じた時点の記述で、端末内計算に関する部分はもう当てはまりません。
+
 ## いまの構えは二段（2026-11-29 12:30 に自前 AWS を全部閉じた）
 
 バックエンドが二重になるのを避けるため、**自前の AWS（Lambda Function URL の
