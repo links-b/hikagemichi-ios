@@ -105,9 +105,6 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 10)
-                creditLine
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
             }
         }
         .background(Theme.surface)
@@ -452,44 +449,6 @@ struct ContentView: View {
 
     /// 売りの1行。**ここだけ大きく・高コントラストに**する（全体を拡大UIにはしない）。
     /// 文字はサーバが出した物をそのまま出す（言い換えない）。
-    private var headlineBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if routeLoading && comparison == nil {
-                Text("経路をしらべています…")
-                    .font(.headline).foregroundStyle(Theme.inkSecondary)
-            } else if let routeError {
-                Text(routeError)
-                    .font(.subheadline).foregroundStyle(Theme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let r = comparison {
-                Text(r.headline)
-                    .font(.system(size: 30, weight: .heavy))
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .background(Theme.routeBlue)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel(r.headline)
-                if let sp = r.shortest { legLine("最短", sp, dashed: true) }
-                if let sh = r.shade { legLine("日陰", sh, dashed: false) }
-                if let note = r.note {
-                    Text(note)
-                        .font(.footnote).foregroundStyle(Theme.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if Diagnostics.on {
-                    environmentLines(r)
-                    sourceLine(r)
-                }
-            } else {
-                Text("上の欄で行き先を選ぶと、最短ルートと日陰ルートを比べます。")
-                    .font(.subheadline).foregroundStyle(Theme.inkSecondary)
-            }
-        }
-    }
-
     /// **`-diag` を付けて起動した時だけ**出す開発用の行。`selection_state` と
     /// `objectives_compared` と数字を**そのまま**出す（作れない数字は「不明」。でっち上げない）。
     /// 既定で隠すのは、slot（30分ごとの計算）のような中の都合を使う人に見せないため。
@@ -588,17 +547,6 @@ struct ContentView: View {
 
     /// 時刻の帯（時刻・太陽高度・スライダー）は本人の指示で**丸ごと外した**。
     /// 影はいまの時刻で出す。運営の必須要件であるクレジットだけ残す。
-    private var creditLine: some View {
-        Text("© OpenStreetMap contributors／PLATEAU／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
-            .font(.caption2)
-            .foregroundStyle(Theme.inkSecondary)
-            .lineLimit(2)
-            .minimumScaleFactor(0.8)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .accessibilityLabel("出典。オープンストリートマップ、PLATEAU、LINKSハッカソン。詳しくは右上のⓘ")
-    }
-
     private var timeLabel: String {
         let h = Int(hour), m = Int((hour - Double(h)) * 60)
         return String(format: "%d:%02d", h, m)
