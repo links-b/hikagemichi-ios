@@ -27,6 +27,7 @@ struct MapScreen: UIViewRepresentable {
     let course: Course?
     let field: RegionalSolarOverlay?
     var groundTextures: [RegionalGroundTexture] = []
+    var buildingRoofs: [RegionalBuildingRoof] = []
     let catalog: RegionalAPI.OSMCatalog?
     /// 2点間モードのときの「最短」と「日陰」。コースと同時には出さない。
     var comparison: RouteComparison? = nil
@@ -83,6 +84,15 @@ struct MapScreen: UIViewRepresentable {
         for (key, old) in c.groundTextures where !newGroundTextures.contains(key) {
             map.removeOverlay(old)
             c.groundTextures.removeValue(forKey: key)
+        }
+        let wantedRoofs = Set(buildingRoofs.map(\.key))
+        for roof in buildingRoofs where c.buildingRoofs[roof.key] == nil {
+            map.insertOverlay(roof, at: 1 + c.groundTextures.count, level: .aboveLabels)
+            c.buildingRoofs[roof.key] = roof
+        }
+        for (key, old) in c.buildingRoofs where !wantedRoofs.contains(key) {
+            map.removeOverlay(old)
+            c.buildingRoofs.removeValue(forKey: key)
         }
 
         let pairSig = comparison?.id
@@ -197,6 +207,7 @@ struct MapScreen: UIViewRepresentable {
         var selected: Int = -1
         var solarOverlay: RegionalSolarOverlay?
         var groundTextures: [RegionalGroundTexture.Key: RegionalGroundTexture] = [:]
+        var buildingRoofs: [RegionalBuildingRoof.Key: RegionalBuildingRoof] = [:]
         var pairSignature: UUID?
         var pairBounds: MKMapRect?
         private var routeFraming: (id: UUID, top: CGFloat)?
@@ -265,6 +276,9 @@ struct MapScreen: UIViewRepresentable {
             }
             if let tile = overlay as? RegionalGroundTexture {
                 return RegionalGroundTextureRenderer(overlay: tile)
+            }
+            if let roof = overlay as? RegionalBuildingRoof {
+                return RegionalBuildingRoofRenderer(overlay: roof)
             }
             if let solar = overlay as? RegionalSolarOverlay {
                 return RegionalSolarRenderer(overlay: solar)

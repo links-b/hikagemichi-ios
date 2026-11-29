@@ -26,6 +26,8 @@ struct ContentView: View {
     @State private var groundViewport: RegionalGroundTexture.Viewport?
     @State private var groundTextures: [RegionalGroundTexture] = []
     @State private var groundStatus: String?
+    @State private var buildingRoofs: [RegionalBuildingRoof] = []
+    @State private var buildingStatus: String?
     @State private var mapControlsBottomY: CGFloat = 0
     @State private var comparison: RouteComparison?
     @State private var routeError: String?
@@ -107,6 +109,7 @@ struct ContentView: View {
                 MapScreen(course: mode == .course ? course : nil,
                           field: showsGroundTextures ? nil : solarOverlay,
                           groundTextures: showsGroundTextures ? groundTextures : [],
+                          buildingRoofs: showsGroundTextures ? buildingRoofs : [],
                           catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
                           controlsBottomY: mapControlsBottomY,
@@ -417,6 +420,9 @@ struct ContentView: View {
             } else if !showsGroundTextures, let solarStatus, Diagnostics.on || solarOverlay == nil {
                 Text(solarStatus).font(.caption2)
             }
+            if showsGroundTextures, let buildingStatus {
+                Text(buildingStatus).font(.caption2)
+            }
         }
         .foregroundStyle(Theme.inkSecondary)
     }
@@ -446,6 +452,8 @@ struct ContentView: View {
         solarStatus = nil
         groundTextures = []
         groundStatus = nil
+        buildingRoofs = []
+        buildingStatus = nil
         apiRevision = revision
         startExploreIfReady()
     }
@@ -495,10 +503,13 @@ struct ContentView: View {
             if !showsGroundTextures || mode == .view3d || groundViewport == nil {
                 groundStatus = nil
                 groundTextures = []
+                buildingRoofs = []
+                buildingStatus = nil
             }
             return
         }
         groundTextures.removeAll { !$0.boundingMapRect.intersects(request.viewport.rect) }
+        buildingRoofs.removeAll { !$0.boundingMapRect.intersects(request.viewport.rect) }
         groundStatus = "地面テクスチャの公開データを確認中…"
         do {
             try await Task.sleep(for: .milliseconds(350))
@@ -521,9 +532,12 @@ struct ContentView: View {
     /// 版が公開中に入れ替わった時だけ、同じスロットの目録を取り直す。
     private func loadGroundTiles(slot: String, request: GroundRequest,
                                  revalidate: Bool) async throws -> Bool {
-        let assets = try await RegionalGroundTexture.catalog(slot: slot, viewport: request.viewport)
+        let catalog = try await RegionalGroundTexture.catalog(slot: slot, viewport: request.viewport)
         try Task.checkCancellation()
+        let assets = catalog.ground
+        async let roofs: Void = loadBuildingRoofs(catalog.buildings, revision: request.revision)
         guard !assets.isEmpty else {
+            await roofs
             throw RegionalAPI.Failure.unsupported("表示範囲に地面テクスチャはありません")
         }
         let keys = Set(assets.map(\.key))
@@ -536,7 +550,7 @@ struct ContentView: View {
         let pending = assets.filter { seen.insert($0.key).inserted }
         var loaded = existing.count
         groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
-        return try await withThrowingTaskGroup(of: Result<RegionalGroundTexture, Error>.self) { group in
+        let needsRevalidation = try await withThrowingTaskGroup(of: Result<RegionalGroundTexture, Error>.self) { group in
             for asset in pending {
                 group.addTask {
                     do {
@@ -568,6 +582,42 @@ struct ContentView: View {
                 groundStatus = "地面テクスチャ \(loaded)/\(keys.count)タイル・\(RegionalAPI.message(for: firstError))"
             }
             return false
+        }
+        if needsRevalidation { return true }
+        await roofs
+        return false
+    }
+
+    private func loadBuildingRoofs(_ sources: [RegionalBuildingRoof.Source], revision: UUID) async {
+        guard !Task.isCancelled else { return }
+        let keys = Set(sources.map(\.key))
+        let tileIDs = Set(keys.map(\.tile))
+        buildingRoofs.removeAll { !tileIDs.contains($0.key.tile) }
+        guard !keys.isEmpty else {
+            buildingStatus = nil
+            return
+        }
+        var loaded = Set(buildingRoofs.map(\.key)).intersection(keys)
+        var requested = loaded
+        buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル"
+
+        await withTaskGroup(of: RegionalBuildingRoof?.self) { group in
+            for source in sources where requested.insert(source.key).inserted {
+                group.addTask {
+                    try? await RegionalBuildingRoof.load(source, revision: revision)
+                }
+            }
+            for await result in group {
+                guard !Task.isCancelled else { return }
+                guard let roof = result else { continue }
+                buildingRoofs.removeAll { $0.key.tile == roof.key.tile }
+                buildingRoofs.append(roof)
+                loaded.insert(roof.key)
+                buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル"
+            }
+        }
+        if !Task.isCancelled, loaded.count < keys.count {
+            buildingStatus = "建物モデル \(loaded.count)/\(keys.count)タイル・一部を取得できませんでした"
         }
     }
 
