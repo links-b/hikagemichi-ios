@@ -56,56 +56,74 @@ enum Scene3DTile {
         return hypot(dx * cos(latitude * .pi / 180), dy)
     }
 
-    func load(frame: Scene3DFrame, budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
+    func download(budget: RegionalAssetBudget, revision: UUID) async throws -> Scene3DTilePayload {
         switch self {
         case let .plateau(tile, lod):
-            return try await Scene3DRemoteMesh.load(tile, lod: lod, frame: frame, budget: budget, revision: revision)
+            return try await Scene3DRemoteMesh.download(tile, lod: lod, budget: budget, revision: revision)
         case let .baked(tile, slot):
-            return try await Scene3DBakedLighting.load(tile, slot: slot, frame: frame, budget: budget, revision: revision)
+            return try await Scene3DBakedLighting.download(tile, slot: slot, budget: budget, revision: revision)
         }
     }
 }
 
-/// PLATEAU の地物と素材を含む USDZ のシーン階層を読み込む。
-enum Scene3DRemoteMesh {
-    static func catalog(bbox: RegionalAPI.BBox) async throws -> [RegionalAPI.PlateauCatalog.Tile] {
-        let catalog = try await RegionalAPI.plateauTiles(bbox: bbox)
-        guard catalog.mesh_format?.lowercased() == "usdz", catalog.unit == "m",
-              catalog.axis_order == ["east", "up", "south"],
-              catalog.world_crs == "tokyo-local-mercator-v1", catalog.world_origin == TokyoMapProjection.worldOrigin else {
-            throw RegionalAPI.Failure.malformed("PLATEAU USDZ の座標系が一致しません")
-        }
-        guard !catalog.tiles.isEmpty else {
-            throw RegionalAPI.Failure.unsupported("この範囲に PLATEAU タイルがありません")
-        }
-
-        return catalog.tiles
+struct Scene3DTilePayload: Sendable {
+    struct Surface: Sendable {
+        let mesh: Data
+        var texture: Data? = nil
     }
 
-    static func load(_ tile: RegionalAPI.PlateauCatalog.Tile, lod: RegionalAPI.MeshLOD,
-                     frame: Scene3DFrame, budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
-        guard let origin = tile.origin_world_m, origin.count == 2, origin.allSatisfy(\.isFinite) else {
-            throw RegionalAPI.Failure.malformed("タイル \(tile.id) の配置座標がありません")
-        }
-        let data = try await budget.fetch(revision: revision) {
-            try await RegionalAPI.plateauMesh(tile: tile.id, lod: lod, expectedETag: tile.lods?[lod.rawValue]?.etag)
-        }
-        try Task.checkCancellation()
+    let name: String
+    let east: Double
+    let south: Double
+    let surfaces: [Surface]
+
+    // SceneKit imports and scene graph mutations must stay on the same actor.
+    @MainActor
+    func makeNode(frame: Scene3DFrame) throws -> SCNNode {
         let node = SCNNode()
-        node.name = tile.id
-        node.position = frame.placement(east: origin[0], south: origin[1])
-        let mesh = try decode(data)
-        mesh.enumerateChildNodes { child, _ in
-            child.castsShadow = false
-            for material in child.geometry?.materials ?? [] {
-                material.lightingModel = .constant
+        node.name = name
+        node.position = frame.placement(east: east, south: south)
+        for surface in surfaces {
+            try Task.checkCancellation()
+            let model = try Self.decode(surface.mesh)
+            if let texture = surface.texture {
+                try Self.applyTexture(texture, to: model)
+            } else {
+                model.enumerateChildNodes { child, _ in
+                    child.castsShadow = false
+                    for material in child.geometry?.materials ?? [] {
+                        material.lightingModel = .constant
+                    }
+                }
             }
+            node.addChildNode(model)
         }
-        node.addChildNode(mesh)
         return node
     }
 
-    fileprivate static func decode(_ data: Data) throws -> SCNNode {
+    @MainActor
+    private static func applyTexture(_ data: Data, to model: SCNNode) throws {
+        guard let image = UIImage(data: data) else {
+            throw RegionalAPI.Failure.malformed("照明テクスチャを PNG として読めません")
+        }
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = image
+        // USD の st と PNG の向きは API 側で揃っている。
+        var textured = false
+        model.enumerateChildNodes { child, _ in
+            child.castsShadow = false
+            guard let geometry = child.geometry, !geometry.sources(for: .texcoord).isEmpty else { return }
+            geometry.materials = [material]
+            textured = true
+        }
+        guard textured else {
+            throw RegionalAPI.Failure.malformed("照明 USDZ にテクスチャ座標がありません")
+        }
+    }
+
+    @MainActor
+    private static func decode(_ data: Data) throws -> SCNNode {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -127,6 +145,34 @@ enum Scene3DRemoteMesh {
     }
 }
 
+/// PLATEAU の地物と素材を含む USDZ を取得する。
+enum Scene3DRemoteMesh {
+    static func catalog(bbox: RegionalAPI.BBox) async throws -> [RegionalAPI.PlateauCatalog.Tile] {
+        let catalog = try await RegionalAPI.plateauTiles(bbox: bbox)
+        guard catalog.mesh_format?.lowercased() == "usdz", catalog.unit == "m",
+              catalog.axis_order == ["east", "up", "south"],
+              catalog.world_crs == "tokyo-local-mercator-v1", catalog.world_origin == TokyoMapProjection.worldOrigin else {
+            throw RegionalAPI.Failure.malformed("PLATEAU USDZ の座標系が一致しません")
+        }
+        guard !catalog.tiles.isEmpty else {
+            throw RegionalAPI.Failure.unsupported("この範囲に PLATEAU タイルがありません")
+        }
+
+        return catalog.tiles
+    }
+
+    static func download(_ tile: RegionalAPI.PlateauCatalog.Tile, lod: RegionalAPI.MeshLOD,
+                         budget: RegionalAssetBudget, revision: UUID) async throws -> Scene3DTilePayload {
+        guard let origin = tile.origin_world_m, origin.count == 2, origin.allSatisfy(\.isFinite) else {
+            throw RegionalAPI.Failure.malformed("タイル \(tile.id) の配置座標がありません")
+        }
+        let data = try await budget.fetch(revision: revision) {
+            try await RegionalAPI.plateauMesh(tile: tile.id, lod: lod, expectedETag: tile.lods?[lod.rawValue]?.etag)
+        }
+        return Scene3DTilePayload(name: tile.id, east: origin[0], south: origin[1], surfaces: [.init(mesh: data)])
+    }
+}
+
 enum Scene3DBakedLighting {
     static func catalog(slot: String, bbox: RegionalAPI.BBox) async throws -> [RegionalAPI.LightingCatalog.Tile] {
         let catalog = try await RegionalAPI.lightingTiles(slot: slot, bbox: bbox)
@@ -141,8 +187,8 @@ enum Scene3DBakedLighting {
         return tiles
     }
 
-    static func load(_ tile: RegionalAPI.LightingCatalog.Tile, slot: String, frame: Scene3DFrame,
-                     budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
+    static func download(_ tile: RegionalAPI.LightingCatalog.Tile, slot: String,
+                         budget: RegionalAssetBudget, revision: UUID) async throws -> Scene3DTilePayload {
         guard let atlas = tile.atlas, let origin = tile.origin_world_m, origin.count == 2,
               origin.allSatisfy(\.isFinite), tile.world_crs == "tokyo-local-mercator-v1",
               tile.axes == ["east", "up", "south"] else {
@@ -154,9 +200,7 @@ enum Scene3DBakedLighting {
             throw RegionalAPI.Failure.malformed("照明タイル \(tile.tile) のメッシュまたはテクスチャがありません")
         }
 
-        let node = SCNNode()
-        node.name = tile.tile
-        node.position = frame.placement(east: origin[0], south: origin[1])
+        var downloaded: [Scene3DTilePayload.Surface] = []
         for (surface, png, meshTag) in [(RegionalAPI.LightingSurface.building, buildingPNG, building.mesh?.etag),
                                        (.ground, groundPNG, ground.mesh?.etag)] {
             try Task.checkCancellation()
@@ -172,27 +216,8 @@ enum Scene3DBakedLighting {
             guard texture.atlas == atlas else {
                 throw RegionalAPI.Failure.malformed("照明テクスチャの atlas が目録と一致しません")
             }
-            let model = try Scene3DRemoteMesh.decode(mesh)
-            guard let image = UIImage(data: texture.bytes) else {
-                throw RegionalAPI.Failure.malformed("照明テクスチャを PNG として読めません")
-            }
-            let material = SCNMaterial()
-            material.lightingModel = .constant
-            material.diffuse.contents = image
-            // USD の st と PNG の向きは API 側で揃っている。
-            var textured = false
-            model.enumerateChildNodes { child, _ in
-                child.castsShadow = false
-                guard let geometry = child.geometry, !geometry.sources(for: .texcoord).isEmpty else { return }
-                geometry.materials = [material]
-                textured = true
-            }
-            guard textured else {
-                throw RegionalAPI.Failure.malformed("照明 USDZ にテクスチャ座標がありません")
-            }
-            node.addChildNode(model)
+            downloaded.append(.init(mesh: mesh, texture: texture.bytes))
         }
-        return node
+        return Scene3DTilePayload(name: tile.tile, east: origin[0], south: origin[1], surfaces: downloaded)
     }
-
 }

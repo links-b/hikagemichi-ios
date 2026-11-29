@@ -18,6 +18,61 @@ final class DemoFlowUITests: XCTestCase {
         XCTAssertTrue(destination.waitForExistence(timeout: 10))
     }
 
+    func testEnrolled3DTilesSurviveRepeatedModeSwitches() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let pair = app.buttons["2点間のルート"]
+        let walk = app.buttons["散歩コース"]
+        let scene = app.buttons["3D表示"]
+        XCTAssertTrue(scene.waitForExistence(timeout: 15))
+
+        scene.tap()
+        let plateau = app.buttons["PLATEAU"]
+        XCTAssertTrue(plateau.waitForExistence(timeout: 10))
+        let noIdentity = app.staticTexts["クライアント証明書が端末に入っていません"]
+        let plateauTiles = sceneProgress(in: app, matching: "チームAPI USDZ・")
+        let sceneReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            plateauTiles.exists || noIdentity.exists
+        }, object: app)
+        if XCTWaiter.wait(for: [sceneReady], timeout: 30) == .completed, noIdentity.exists {
+            throw XCTSkip("3Dの実データ検証にはRegional APIのクライアント証明書が必要です")
+        }
+        XCTAssertTrue(waitForSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
+        shoot("plateau-regional-tiles")
+
+        app.buttons["ベイク済み照明"].tap()
+        let bakedTiles = sceneProgress(in: app, matching: "JST・")
+        XCTAssertTrue(waitForSceneTiles(bakedTiles, minimum: 2), app.debugDescription)
+        shoot("baked-regional-tiles")
+
+        walk.tap()
+        XCTAssertTrue(app.staticTexts["現在地から"].waitForExistence(timeout: 10))
+        scene.tap()
+        XCTAssertTrue(plateau.waitForExistence(timeout: 10))
+        pair.tap()
+        XCTAssertTrue(app.buttons["行き先を検索"].waitForExistence(timeout: 10))
+
+        scene.tap()
+        XCTAssertTrue(waitForSceneTiles(plateauTiles, minimum: 3), app.debugDescription)
+        pair.tap()
+        XCTAssertTrue(app.buttons["行き先を検索"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    private func sceneProgress(in app: XCUIApplication, matching name: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label ENDSWITH 'タイル'", name)).firstMatch
+    }
+
+    private func waitForSceneTiles(_ status: XCUIElement, minimum: Int) -> Bool {
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard status.exists else { return false }
+            let counts = status.label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
+            return counts.count == 2 && counts[0] >= minimum
+        }, object: status)
+        return XCTWaiter.wait(for: [loaded], timeout: 45) == .completed
+    }
+
     func testSearchThenCompareRoutes() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
