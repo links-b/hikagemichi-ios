@@ -33,6 +33,8 @@ struct ContentView: View {
     @State private var selectedSpot = 0
     @State private var showingSpot = false
     @State private var exploreCancelled = false
+    @State private var exploreDistanceM = 1500
+    @State private var canTryShorterWalk = false
     @State private var exploreTask: Task<Void, Never>?
     @State private var exploreError: String?
     @State private var exploreLoading = false
@@ -333,7 +335,7 @@ struct ContentView: View {
             if exploreLoading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(exploreJobStatus?.message ?? "日陰の散歩をつくっています…")
+                    Text(exploreJobStatus?.message ?? "周回ルートを探しています…")
                         .accessibilityIdentifier("walk-status")
                     Spacer()
                     Button("キャンセル") {
@@ -348,8 +350,13 @@ struct ContentView: View {
             } else if exploreError != nil || exploreCancelled {
                 Text(exploreError ?? "散歩の検索をキャンセルしました")
                     .accessibilityIdentifier("walk-status")
-                Button("もう一度探す", action: requestExplore)
-                    .disabled(location.coordinate == nil)
+                HStack {
+                    Button("もう一度探す") { requestExplore(distanceM: exploreDistanceM) }
+                    if canTryShorterWalk, exploreDistanceM > 1000 {
+                        Button("約1 kmで探す") { requestExplore(distanceM: 1000) }
+                    }
+                }
+                .disabled(location.coordinate == nil)
             } else if location.authorizationStatus == .denied || location.authorizationStatus == .restricted {
                 Text("散歩を探すには設定で位置情報を許可してください")
                     .accessibilityIdentifier("walk-status")
@@ -583,6 +590,7 @@ struct ContentView: View {
         exploreLoading = false
         exploreError = nil
         exploreCancelled = false
+        canTryShorterWalk = false
         course = nil
         selectedSpot = 0
         showingSpot = false
@@ -591,12 +599,13 @@ struct ContentView: View {
     private func startExploreIfReady() {
         guard mode == .course, course == nil, !exploreLoading, exploreError == nil, !exploreCancelled,
               location.coordinate != nil else { return }
-        requestExplore()
+        requestExplore(distanceM: 1500)
     }
 
-    private func requestExplore() {
+    private func requestExplore(distanceM: Int) {
         guard let origin = location.coordinate else { return }
         clearExplore()
+        exploreDistanceM = distanceM
         let mode: RegionalAPI.ExploreMode = .loop
         exploreLoading = true
         exploreTask = Task {
@@ -608,16 +617,23 @@ struct ContentView: View {
                 }
             }
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: 1500, mode: mode) { status in
+                let route = try await RegionalAPI.explore(from: origin, distanceM: distanceM, mode: mode) { status in
                     if !Task.isCancelled { exploreJobStatus = status }
                 }
                 try Task.checkCancellation()
                 course = try Course(route: route, mode: mode)
             } catch {
                 if !Task.isCancelled {
-                    if (error as? RegionalAPI.Failure)?.code == "route_search_limit" {
-                        exploreError = "現在地付近で周回ルートを見つけられませんでした。"
-                    } else {
+                    switch (error as? RegionalAPI.Failure)?.code {
+                    case "route_search_limit":
+                        exploreError = "AWSの探索上限に達しました。"
+                        canTryShorterWalk = true
+                    case "walking_route_not_found":
+                        exploreError = "指定の距離で周回できる経路が見つかりませんでした。"
+                        canTryShorterWalk = true
+                    case "route_job_not_found":
+                        exploreError = "AWSから周回探索の結果を取得できませんでした。"
+                    default:
                         exploreError = RegionalAPI.message(for: error)
                     }
                 }

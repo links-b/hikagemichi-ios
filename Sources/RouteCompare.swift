@@ -127,7 +127,7 @@ enum RouteCompare {
               let now = shade.lowDirectSunFraction, let base = shortest.lowDirectSunFraction else {
             return "日陰の差は不明です"
         }
-        if env.selected_alternative == false { return "最短のままで日陰\(Fmt.percent(now))" }
+        if env.selected_alternative == false { return "比較の結果、最短ルートと同じ・日陰\(Fmt.percent(now))" }
         return "日陰\(Fmt.percent(base)) → \(Fmt.percent(now))"
     }
 
