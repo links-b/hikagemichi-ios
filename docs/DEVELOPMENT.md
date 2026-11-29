@@ -41,15 +41,13 @@ open Hikagemichi.xcodeproj
 |---|---|
 | `HikagemichiApp.swift` | **親アプリの入口**。`@main`。UI は `ContentView` 1つの Scene に閉じてある。**触ると Clip も巻き添えになるので触らない** |
 | `ContentView.swift` | 画面全部の司令塔。現在地・行き先・時刻スライダー・影の再計算・経路の呼び出しの順番をここで握る。一番大きい |
-| `DestinationSearchView.swift` | **行き先を名前で探す画面**。チームAPI（`/v1/places/search`）→ 同梱データの順。入力は 200ms 置いてから1回だけ投げる |
+| `DestinationSearchView.swift` | **行き先を名前で探す画面**。チームAPI（`/v1/places/search`）だけ。取れない時は理由の1行を出す。入力は 200ms 置いてから1回だけ投げる |
 | `SettingsView.swift` | **クライアント証明書（.p12）の取り込み**・API ホスト名の上書き・`GET /v1/snapshots` で疎通確認・テレメトリの可否 |
 | `MapScreen.swift` | `MKMapView` の `UIViewRepresentable` 包み。ピン・ルートの線（日向／日陰の塗り分け）・影のポリゴン・画角合わせ。POI 消しもここ |
 | `SpotCardsView.swift` | 下の横スワイプのカード。写真・名前・説明・そこまでの距離と分 |
 | `CreditsView.swift` | 「ⓘ」→ 出典・クレジット（運営の必須要件）。写真ごとの作者とライセンスも全件ここ |
-| `PlaceIndex.swift` | 同梱 6,263 件の地点検索。読み込み時に 2-gram の転置索引を作る。**正規化は `tools/build_places.py` の `norm()` と一字一句同じ**にする（片方だけ直すと黙って0件） |
-| `WalkGraph.swift` | 同梱の歩行グラフ（`walkgraph.hkmg`）。CSR の隣接と 0.001度の格子索引 |
-| `LocalRouter.swift` | **端末だけの経路検索**。`aws/lambda/route.py` の A\* と係数をそのまま移植。日陰判定は `app.py` の `in_shade` と同じ光線の辿り方 |
-| `RouteCompare.swift` | 二段構えの入口（チームAPI → 端末）。`RouteComparison` が画面に渡る唯一の形。explore もここ |
+| `PlaceHit.swift` | 検索結果1件の形（API 一本化で `PlaceIndex.swift` から移した） |
+| `RouteCompare.swift` | 経路比較の入口（**チームAPI のみ**。端末側の代替計算は持たない）。`RouteComparison` が画面に渡る唯一の形。explore もここ |
 | `RegionalAPI.swift` | チームAPI の中核（mTLS セッション・ホスト名・リトライ・snapshots/samples/region/places/routes） |
 | `RegionalAssets.swift` | チームAPI の残り（PLATEAU・焼いた光・OSM タイル・テレメトリ） |
 | `RegionalEnrollment.swift` | `.p12` を読んで Keychain に入れる（`SecPKCS12Import` → `SecItemAdd`）。`-p12 <パス> -p12pass <…>` の裏口つき |

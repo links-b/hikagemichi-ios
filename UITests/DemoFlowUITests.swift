@@ -48,14 +48,17 @@ final class DemoFlowUITests: XCTestCase {
                 format: "label CONTAINS '最短ルートは' OR label CONTAINS '日陰ルートは'"
                      + " OR label CONTAINS '経路を取れませんでした'"
                      + " OR label CONTAINS 'クライアント証明書'")).count
-            // 2026-11-29 の API 一本化の途中。見出しの出方が変わるので判定は親が直す
-            if shown == 0 { XCTContext.runActivity(named: "経路の結果も理由も拾えなかった") { _ in } }
+            XCTAssertGreaterThan(shown, 0,
+                "経路の結果（最短／日陰）も、取れない理由の1行も出ていない。"
+                + "API 一本化後は必ずどちらかが出る（0% や空の経路を作らない）")
         } else {
             let reason = app.staticTexts.matching(NSPredicate(
                 format: "label CONTAINS 'クライアント証明書' OR label CONTAINS '接続できません'"
                      + " OR label CONTAINS 'HTTP' OR label CONTAINS '見つかりませんでした'")).count
-            if reason == 0 { XCTContext.runActivity(named: "候補も理由も拾えなかった") { _ in } }
             shoot("09-route")
+            XCTAssertGreaterThan(reason, 0,
+                "候補が0件なのに理由も出ていない。検索はチームAPI だけなので、"
+                + "繋がらない時は識別情報／信頼／接続のどれで落ちたかを出す")
         }
     }
 

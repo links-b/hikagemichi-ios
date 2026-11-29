@@ -11,7 +11,7 @@ PLATEAU LOD2 の建物 79,998 棟の高さと太陽の位置から影を作り�
 
 | | 何を見せるか |
 |---|---|
-| **2点間**（主役） | **行き先を名前で検索**（6,263件・オフライン）→ 現在地からの経路。**最短＝グレーの破線／日陰ルート＝太い線**を同時に引き、下に大きく「+2.9分で 日なた 67%減」。その下に「最短 13.0分 / 869m / 日陰45%」「日陰 13.4分 / 896m / 日陰55%」と、**どこで出した数字か**（チームAPI／端末のデータ） |
+| **2点間**（主役） | **行き先を名前で検索**（チームAPI `/v1/places/search`・通信必須）→ 現在地からの経路。**最短＝グレーの破線／日陰ルート＝太い線**を同時に引き、下に大きく「+2.9分で 日なた 67%減」。その下に「最短 13.0分 / 869m / 日陰45%」「日陰 13.4分 / 896m / 日陰55%」と、**どこで出した数字か**（チームAPI） |
 | **散歩コース** | 近くの実コース4本から、いまの時刻でいちばん日陰の多い1本を出す。**距離を決めて散歩を作る**（`/v1/routes/walking/explore`。返らなければ同梱コースに落ちる） |
 | **設定**（歯車） | クライアント証明書（`.p12`）の取り込み・API のホスト名・つながるか試す・任意の送信（既定は切） |
 
@@ -99,7 +99,7 @@ _tools/hikagemichi/hkm status    # API(Lambda・Regional)の生死
 1. チームAPI: GET /v1/routes/walking?...&profile=walking        （slot は付けない）
              GET /v1/routes/walking?...&profile=shade&slot=…    （同じ slot）
              GET /v1/samples?points=lon,lat;…&slot=…            （1回16点・線の塗り分け）
-2. 端末だけ: LocalRouter.compare(from:to:at:)                   （通信しない）
+取れなかった時は理由の1行を出す。**端末側の代替計算は持たない。**
 ```
 
 - **`slot` を付けるのは `profile=shade` と `/v1/samples` だけ。** `profile=walking` は時刻に
@@ -112,27 +112,30 @@ _tools/hikagemichi/hkm status    # API(Lambda・Regional)の生死
   `no_comparable_alternative` / `sample_budget_exceeded`）の時は**割合を出さない**。
   理由の1行をそのまま出す。**0% と書かない。**
 - **`null` は「不明」。** 日射・UV・風が取れていない点は 0 で埋めない。
-- 端末だけの段の見出し（`+{分}分で 日なた {％}減`）は `route.py` の文字列そのまま。
+- 見出し（`+{分}分で 日なた {％}減`）の文字列は元の `route.py` の言い方を踏襲。
 
-## データの出どころは二段構え（崩さない）
+## データの出どころはチームAPI 一本（2026-11-29 に一本化）
 
-| 段 | 相手 | いつ使うか | 入口 |
-|---|---|---|---|
-| 1 | チームの Regional API（ALB・mTLS） | 端末に**クライアント証明書がある時だけ** | `Sources/RegionalAPI.swift` / `RegionalAssets.swift` / `RegionalPlanner.swift` |
-| 2 | **端末の中だけ**（同梱の歩行グラフ・PLATEAU・コース・地点・写真） | 証明書が無い・届かない・429/503 | `Sources/LocalRouter.swift` / `WalkGraph.swift` / `CourseRepository.swift` |
+| 相手 | 入口 |
+|---|---|
+| チームの Regional API（ALB・mTLS） | `Sources/RegionalAPI.swift` / `RegionalAssets.swift` / `RegionalPlanner.swift` |
 
-### なぜ二段にしたか
+**端末内のフォールバックは削除した。**（`LocalRouter.swift` / `WalkGraph.swift` /
+`PlaceIndex.swift` と同梱の `walkgraph.hkmg` / `places_local.json`）
+バックエンドが二重になるのを避けるという判断で、**計算は全部 API 側**にした。
 
-第一候補は**クライアント証明書（mTLS）が要る**ので、
+その代わり、つながらない時は**何も出ない**。クライアント証明書（mTLS）には
 
 1. クライアント証明書（Keychain の `kSecClassIdentity`）
 2. ルートCAの信頼（**OS 側**の構成プロファイル）
 3. DNS 解決
 4. 送信元IPの許可
-の**4つが揃わないと一切つながらない**。2026-11-29 12:26 に4つ揃って実際に 200 が返るようになったが、
-会場で切れる可能性は残るので、**壇上で死なないために**
-「証明書が入っていれば本番、落ちたら端末の中だけで出す」形にした。
-端末の段は**一切通信しない**ので、電波が無くてもデモは最後まで動く。
+
+の**4つが揃わないと一切つながらない**。2026-11-29 12:26 に4つ揃って 200 が返り、
+13:40 に**実機**（iPhone 16 Pro Max / iOS 26.1）でも通った（2点間 **96ms**）。
+取れない時は 0% や空の経路を作らず、**理由の1行を出す**。
+
+同梱のまま残しているのは、描画に要る PLATEAU 建物（79,998棟）・散歩コース4本・スポット写真11枚だけ。
 
 `ATS は有効のまま`。証明書検証の無効化も独自の TrustEvaluator も**書いていない**。
 ルートCAはアプリに同梱せず、OS の信頼設定（構成プロファイル）に入れる。
@@ -421,49 +424,21 @@ xcrun simctl launch $SIM tech.gashin.hikagemichi.Clip \
 同梱データの1行:
 `© OpenStreetMap contributors / PLATEAU 2022 東京23区 / LINKS:POWER of DATA x DATA 2026ハッカソンイベント`
 
-> **2026-11-29 13:19 追記: 端末内の計算（A\* の経路探索・地点検索の索引・経路の日陰判定）は全部削除し、
-> 経路と検索はチームAPI 1本にしました。** 削ったのは `LocalRouter.swift` / `WalkGraph.swift` /
-> `PlaceIndex.swift` と同梱の `walkgraph.hkmg` / `places_local.json` と変換スクリプト2本。
-> **オフラインでは、行き先の検索も2点間の経路も出せません**（取れない時は理由を出します）。
-> 端末に残したのは**データだけ**＝散歩コース4本・写真11枚・PLATEAU の建物（地図の影と3D用）。
-> 以下の節は自前 AWS を閉じた時点の記述で、端末内計算に関する部分はもう当てはまりません。
+## 経緯（どう今の形になったか）
 
-## いまの構えは二段（2026-11-29 12:30 に自前 AWS を全部閉じた）
+1. **2026-11-29 12:30 自前の AWS を全部閉じた。** バックエンドが二重になるのを避けるため、
+   Lambda Function URL（`/v1/courses`・`/v1/route`）と写真の S3 は削除（控えは
+   `~/links-hackathon/aws/backup/`）。
+2. **13:19 端末内の計算も全部消した。** 外に出る先はチームの Regional API 1本だけ。
+   削ったのは `LocalRouter.swift`（サーバの A\* を Swift に移していた物）/ `WalkGraph.swift` /
+   `PlaceIndex.swift` と同梱の `walkgraph.hkmg`・`places_local.json`・変換スクリプト2本。
+3. 結果、**オフラインでは行き先の検索も経路も出ない**。取れない時は 0% を作らず理由の1行を出す。
+   画面の隅の出どころ表示は「チームAPI」だけになった。
 
-バックエンドが二重になるのを避けるため、**自前の AWS（Lambda Function URL の
-`/v1/courses`・`/v1/route` と、写真の S3）は全部やめた**。外に出る先はチームの
-Regional API 1本だけで、それが使えない時は**端末の中だけ**で完結する。
+計算の中身（**日なた1mは日陰2.6m分**・遠回りは直線の1.45倍まで・20m刻みで左右5m・
+太陽高度0.5°以下は夜）は**サーバ側に同じ係数で入っている**ので、値は変わっていない。
 
-| 段 | いつ使うか | 何で出すか |
-|---|---|---|
-| 1. **チームAPI**（mTLS） | 端末にクライアント証明書が入っている時 | `/v1/routes/walking` を `profile=walking` と `profile=shade` で**同じ slot** で2回。`/v1/places/search` で行き先、`/v1/samples`（1回16点）で線の塗り分け |
-| 2. **端末のデータ** | 証明書が無い・会場の回線が死んだ・API が 429/503 | 同梱の歩行グラフ（OSM 33,311ノード/39,585エッジ）の **A\*** ＋ 同梱 PLATEAU 79,998棟の影。**どこへも通信しない** |
-
-画面の隅に必ずどちらで出した数字かを出す（「チームAPI」／「端末のデータ」）。
-第一候補が落ちた時は**黙って差し替えずに理由も出す**（例「チームAPIには届きませんでした（HTTP 429（request_budget_exhausted））」）。
-
-### 端末だけの経路検索（`LocalRouter.swift`）
-
-サーバ（`aws/lambda/route.py`）の計算をそのまま Swift に移した。**数式と係数は一字も変えていない**:
-
-- 歩く速さ **66.7 m/分**（時速 4km）
-- 日なたのエッジは `長さ × (1 + 1.6)`＝**日なた1mは日陰2.6m分**（発表資料の数字）
-- 遠回りの上限は「出発地からの直線＋目的地への直線」が直線距離の **1.45倍**まで（下限 400m）
-- 日陰かどうかは **20m ごと**に刻んで、中心線と**左右 5m** の3点（歩道の幅）
-- 太陽高度 **0.5°** 以下は夜として比べない
-- 見出しの文字列（`+{分}分で 日なた {％}減` / `同じ道です（すでに日陰が最短）`）も `route.py` のまま
-
-日陰の判定は **`app.py` の `in_shade` と同じ光線の辿り方**（太陽の方向へ 5m ずつ 260m まで、
-`距離 × tan(高度)` 以上の高さの建物の輪郭に当たったら日陰）。同じ PLATEAU 79,998 棟を見るので
-サーバと同じ答えになる。
-
-### データの作り方（同梱）
-
-```bash
-python3 tools/walkgraph_to_bin.py          # aws/lambda/walkgraph.json → Resources/walkgraph.hkmg（742KB）
-python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Resources/places_local.json（6,263件・716KB）
-# 写真11枚は ~/links-hackathon/courses/photos/*.jpg を Resources/photos/ にコピー（5.2MB）
-```
+同梱で残したのは描画に要るデータだけ：PLATEAU 79,998棟（地図の影と3D）・散歩コース4本・写真11枚。
 
 ## 性能（実測・推測で直していない）
 
@@ -474,13 +449,22 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 |---|---|
 | 起動 → UI が出るまで | **457〜630ms**（プロセス開始からの実測） |
 | 起動 → 地図に影が出るまで | **1,671ms**（PLATEAU 9,000棟を焼く 0.9〜1.0 秒を含む） |
-| 同梱データの読み込み | courses.json 3ms / 歩行グラフ 13ms＋隣接 22ms＋格子 11ms / PLATEAU 79,998棟 17ms＋索引 134ms / 地点 6,263件 16ms＋2-gram索引 41ms |
-| **検索（入力→候補）同梱** | min 0.06 / **中央 0.26** / max 4.97 ms（2-gram 索引）。索引を使わず全件走査すると min 2.15 / 中央 2.95 / max 5.59 ms |
+| 同梱データの読み込み | courses.json 3ms / PLATEAU 79,998棟 17ms＋索引 134ms |
 | **検索（入力→候補）チームAPI** | 実測 約 300〜600ms（Amazon Location 経由） |
-| **ルート検索 → 線が出るまで（端末だけ）** | min **323** / 中央 **612** / max **827** ms（影込み・4本）。**サーバ経由だった時は約 900ms** なので、端末の方が速い |
 | ルート検索 → 線が出るまで（チームAPI） | **366〜699ms**（walking + shade の2本＋塗り分けのサンプル） |
 | チームAPI の単発（実通信・`-probeapi`） | grid 129ms / snapshots 200ms / snapshot 56ms / samples 25ms / **region（zstd 64×64）60ms** / places 275ms / walking 30ms / **shade 274ms** / plateau tiles 104ms・mesh 186ms（GLB 247KB）・buildings 270ms（2,170棟） / lighting slots 14ms・tiles 45ms / osm tiles 39ms・tile 19ms（MVT 311KB） / **explore 2.4〜5.5秒** |
 | 時刻スライダー1段の影 | 中央 **0.95秒**（画面内 9,000棟・1400px に焼く）。コース4本の日陰率は 0.4ms |
+
+### 実機（iPhone 16 Pro Max / iOS 26.1・2026-11-29 13:40）
+
+| 何 | 実測 |
+|---|---|
+| `.p12` 取り込み → mTLS で 200 | **成功**（`[Enrollment] isEnrolled=true`） |
+| 2点間の経路（チームAPI） | **96ms** |
+| 起動 → UI が出るまで | **189ms** |
+| 起動 → 地図に影が出るまで | **1,412ms**（9,000棟・太陽高度 24.4° で 1,095ms） |
+| 3D（PLATEAU 5,656棟・三角 96,508） | 構築 **110.7ms** / 最初の絵まで **197ms** |
+| 同梱写真 | **11/11** |
 
 **影の焼き方で2回やり直した。** 経路の日陰判定を「影を1枚の画像に焼いてから点を引く」で
 作ったら、棟数を 30,000 に間引いても **1.8〜3.0 秒**かかり、しかも間引いた分サーバと答えが
@@ -542,7 +526,7 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
   `xcrun simctl keychain <UDID> add-root-cert root-ca.pem` で入れた。
 - **繋がらない時は理由を3つに分ける**（識別情報が無い／サーバ証明書が信頼されていない／接続できない）。
   「繋がりません」の一言にしない（`RegionalAPI.classify`）。
-- **検索の正規化は Python 側と一字一句そろえる。** `str.isalnum()` のような言語ごとに揺れる判定を
+- **（削除済みの端末検索で踏んだ罠）検索の正規化は Python 側と一字一句そろえる。** `str.isalnum()` のような言語ごとに揺れる判定を
   使うと、長音符「ー」の扱いが Swift とズレて**検索が黙って 0 件**になる。残す字を直に並べてある
   （`tools/build_places.py` の `norm()` と `PlaceIndex.normalize`）。
 - **`azabudai/*.json` のキーは `lng`。** `lon` で引くと**黙って None**（0 にもならない）。
