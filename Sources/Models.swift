@@ -1,103 +1,56 @@
 import Foundation
 import CoreLocation
 
-/// コース上の見どころ。
-struct Spot: Decodable, Identifiable, Hashable {
+struct Spot: Identifiable {
     let name: String
-    let lat: Double
-    let lon: Double
-    let photo: String?
+    let coordinate: CLLocationCoordinate2D
     let note: String?
-    let arrive_min: Int?
-    /// 13時の時点でその地点が日陰か（コース生成側の基準値）
-    let shaded_at_13: Bool?
-
-    var id: String { "\(name)-\(lat)-\(lon)" }
-    var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
-
-    static func == (l: Spot, r: Spot) -> Bool { l.id == r.id }
-    func hash(into h: inout Hasher) { h.combine(id) }
+    var id: String { "\(name)-\(coordinate.latitude)-\(coordinate.longitude)" }
 }
 
-/// 散歩コース1本。
-struct Course: Decodable, Identifiable, Hashable {
-    let id: String
-    let name: String
-    /// コースの紹介文（ある時だけ）
-    let summary: String?
-    let distance_m: Int
-    let duration_min: Int
-    /// データ提供側が付けた基準の日陰率（0〜1）。画面では時刻ごとの実測値を優先する。
-    let shade_ratio: Double?
-    /// [[lat, lon], ...]
-    let polyline: [[Double]]
+/// 散歩 API の LineString と landmarks を画面に渡す。
+struct Course: Identifiable {
+    let id = UUID()
+    let mode: RegionalAPI.ExploreMode
+    let coordinates: [CLLocationCoordinate2D]
     let spots: [Spot]
+    let distanceM: Double?
+    let durationS: Double?
 
-    // --- API から来たときだけ入る ---
-    /// その時刻の実測の日陰率（歩道の幅を見た「日陰側を選んで歩ける割合」）
-    let shade_ratio_now: Double?
-    /// 中心線だけで見た厳しい方の値
-    let shade_ratio_centerline_now: Double?
-    /// 25m 間隔のルート上の点。日陰かどうかで線を塗り分ける
-    let shade_points: [ShadePoint]?
-    let distance_from_you_m: Double?
-    let rank: Int?
+    var name: String { mode == .loop ? "ぐるっと一周の散歩" : "片道の散歩" }
 
-    var coordinates: [CLLocationCoordinate2D] {
-        polyline.compactMap { p in
-            p.count >= 2 ? CLLocationCoordinate2D(latitude: p[0], longitude: p[1]) : nil
+    init(route: RegionalAPI.WalkingRoute, mode: RegionalAPI.ExploreMode) throws {
+        let points = route.coordinates
+        guard route.mode == mode.rawValue, let first = points.first, let last = points.last, points.count >= 2 else {
+            throw RegionalAPI.Failure.malformed("指定した形の散歩経路が返りませんでした")
         }
-    }
-
-    var start: CLLocationCoordinate2D? { coordinates.first }
-
-    static func == (l: Course, r: Course) -> Bool { l.id == r.id }
-    func hash(into h: inout Hasher) { h.combine(id) }
-
-    /// 同じコースを指しているか（API 側のデータが古いまま残っていないかの確認に使う）。
-    /// id が同じでも距離と点の数が違えば、それは別物＝古い配信とみなす。
-    func describesSameRoute(as other: Course) -> Bool {
-        id == other.id && distance_m == other.distance_m && polyline.count == other.polyline.count
-    }
-
-    /// 手元のコースに、API が出した「いまの日陰」だけを重ねたもの。
-    /// 名前・紹介文・経路・スポットは手元の（新しい）ものを必ず残す。
-    func overlayingShade(from api: Course) -> Course {
-        Course(id: id, name: name, summary: summary, distance_m: distance_m,
-               duration_min: duration_min, shade_ratio: shade_ratio,
-               polyline: polyline, spots: spots,
-               shade_ratio_now: api.shade_ratio_now,
-               shade_ratio_centerline_now: api.shade_ratio_centerline_now,
-               shade_points: api.shade_points,
-               distance_from_you_m: api.distance_from_you_m,
-               rank: api.rank)
+        self.mode = mode
+        coordinates = points
+        spots = [Spot(name: mode == .loop ? "スタート／ゴール" : "スタート", coordinate: first, note: nil)]
+            + (route.landmarks ?? []).prefix(6).compactMap { landmark in
+                guard let coordinate = landmark.coordinate2D, let name = landmark.name else { return nil }
+                return Spot(name: name, coordinate: coordinate, note: landmark.category)
+            }
+            + (mode == .one_way ? [Spot(name: "ゴール", coordinate: last, note: nil)] : [])
+        distanceM = route.properties?.distance_m
+        durationS = route.properties?.estimated_duration_s
     }
 }
 
-/// 写真1枚ぶんのクレジット（Wikimedia Commons 由来）
-struct PhotoCredit: Decodable {
-    let author: String?
-    let license: String?
-    let license_url: String?
-    let page: String?
-    let commons_file: String?
-}
-
-struct CourseFile: Decodable {
-    let courses: [Course]
-    let attribution: String?
-    let photo_credits: [String: PhotoCredit]?
-    let generated_at: String?
-}
-
-/// ルート上の1点が日陰か日向か
-struct ShadePoint: Decodable {
+struct ShadePoint {
     let lat: Double
     let lon: Double
-    let shade: Bool
+    let shade: Bool?
     var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 }
 
-// PLATEAU の建物は JSON ではなく固定長バイナリで持つ（`BuildingStore`）。
-// 以前あった `Building` / `BuildingFile`（OSM 由来 188 棟の buildings.json 用）は
-// 2026-11-29 に捨てた。画面の影と API の日陰率で別の建物を使っていたのが原因。
+enum Fmt {
+    static func meters(_ meters: Double) -> String {
+        if meters < 1000 { return meters.formatted(.number.precision(.fractionLength(0))) + "m" }
+        return (meters / 1000).formatted(.number.precision(.fractionLength(1))) + "km"
+    }
+
+    static func percent(_ ratio: Double) -> String {
+        ratio.formatted(.percent.precision(.fractionLength(0)))
+    }
+}

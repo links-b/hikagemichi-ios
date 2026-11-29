@@ -1,13 +1,10 @@
 import SwiftUI
 import CoreLocation
 
-/// 目的地を名前で探す画面。入力 → 候補一覧 → 選ぶと経路。
-///
-/// 第一候補は本番 API の `/v1/places/search`、**証明書が無い今の既定は同梱データ**
-/// （6,263 件・完全オフライン）。どちらで引いたかは一覧の上に小さく出す。
+/// AWS の検索結果から地点を選ぶ。
 struct DestinationSearchView: View {
-    /// 近い順の基準（現在地）
-    let near: CLLocationCoordinate2D
+    let near: CLLocationCoordinate2D?
+    var title = "行き先を探す"
     var onPick: (PlaceHit) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -15,6 +12,7 @@ struct DestinationSearchView: View {
     @State private var hits: [PlaceHit] = []
     @State private var searching = false
     @State private var sourceLabel = ""
+    @State private var attribution: String?
     @State private var elapsedMs: Double? = nil
     @State private var task: Task<Void, Never>? = nil
     /// 取れなかった理由（端末で代わりに探さない）
@@ -26,6 +24,10 @@ struct DestinationSearchView: View {
             VStack(spacing: 0) {
                 searchField
                 statusLine
+                if let attribution {
+                    Text(attribution).font(.caption2).foregroundStyle(Theme.inkSecondary)
+                        .padding(.horizontal, 20)
+                }
                 List {
                     ForEach(hits) { hit in
                         Button { onPick(hit); dismiss() } label: {
@@ -41,7 +43,7 @@ struct DestinationSearchView: View {
                             .contentShape(Rectangle())
                         }
                         .accessibilityLabel("\(hit.name)。\(hit.detailLine)")
-                        .accessibilityHint("ここまでの最短ルートと日陰ルートを比べます")
+                        .accessibilityHint("この地点を選びます")
                     }
                     if let failure, !searching {
                         Text(failure)
@@ -57,7 +59,7 @@ struct DestinationSearchView: View {
                 }
                 .listStyle(.plain)
             }
-            .navigationTitle("行き先を探す")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -66,10 +68,9 @@ struct DestinationSearchView: View {
             }
             .task {
                 focused = true
-                // 索引は main の外で作る（読み込み＋2-gram 索引の実測は README）
-                // 端末側の索引は持たない（検索は `/v1/places/search` だけ）
             }
         }
+        .onDisappear { task?.cancel() }
     }
 
     private var searchField: some View {
@@ -129,6 +130,9 @@ struct DestinationSearchView: View {
     /// **端末側の代わりの検索は持たない**。取れなければ理由を出す。
     private func schedule() {
         task?.cancel()
+        searching = false
+        hits = []
+        attribution = nil
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { hits = []; sourceLabel = ""; elapsedMs = nil; failure = nil; return }
         task = Task {
@@ -138,16 +142,17 @@ struct DestinationSearchView: View {
                 hits = []; failure = "2文字以上で探します"; return
             }
             searching = true
-            defer { searching = false }
+            defer { if !Task.isCancelled { searching = false } }
             let t0 = CFAbsoluteTimeGetCurrent()
             do {
                 let found = try await RegionalAPI.searchPlaces(q, limit: 20, near: near)
                 if Task.isCancelled { return }
-                hits = found
+                hits = found.places
+                attribution = found.attribution
                 failure = nil
-                sourceLabel = PlaceHit.Origin.regional.label
+                sourceLabel = "チームAPI"
                 elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-                Perf.log(String(format: "地点検索（チームAPI）%.0fms %d件 「%@」", elapsedMs ?? 0, found.count, q))
+                Perf.log(String(format: "地点検索（チームAPI）%.0fms %d件", elapsedMs ?? 0, found.places.count))
             } catch {
                 if Task.isCancelled { return }
                 let f = (error as? RegionalAPI.Failure) ?? RegionalAPI.classify(error)

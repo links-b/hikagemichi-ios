@@ -1,13 +1,12 @@
 import Foundation
 import CoreLocation
 
-/// 現在地。取れないときは会場（麻布台ヒルズ）を使う。
+/// Core Location が取得した現在地。
 final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDelegate {
-    /// 会場。シミュレータで位置が出ないときの既定値でもある。
+    /// 地図の初期表示中心。
     static let venue = CLLocationCoordinate2D(latitude: 35.6626, longitude: 139.7414)
 
-    @Published var coordinate: CLLocationCoordinate2D = LocationProvider.venue
-    @Published var isReal = false
+    @Published private(set) var coordinate: CLLocationCoordinate2D?
 
     private let manager = CLLocationManager()
 
@@ -15,24 +14,36 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        manager.distanceFilter = 35
     }
 
     func start() {
-        // デモ・スクリーンショット時は許可ダイアログを出さず、会場の座標で動かす
-        if ProcessInfo.processInfo.arguments.contains("-autocourse") { return }
         if manager.authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
+        } else {
+            locationManagerDidChangeAuthorization(manager)
         }
-        manager.startUpdatingLocation()
     }
 
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
-        guard let last = locs.last else { return }
-        coordinate = last.coordinate
-        isReal = true
+        let location = locs.last { $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) }
+        coordinate = location?.coordinate
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        switch m.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            m.startUpdatingLocation()
+        case .notDetermined, .denied, .restricted:
+            m.stopUpdatingLocation()
+            coordinate = nil
+        @unknown default:
+            m.stopUpdatingLocation()
+            coordinate = nil
+        }
     }
 
     func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
-        print("[LocationProvider] 位置が取れません（会場の座標で続けます）: \(error.localizedDescription)")
+        coordinate = nil
     }
 }

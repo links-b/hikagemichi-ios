@@ -1,120 +1,91 @@
 import XCTest
 
-/// 実機さながらに画面を触って、各状態のスクリーンショットを残す。
-/// 画像はシミュレータの /tmp に書くので、ホストからは
-/// ~/Library/Developer/CoreSimulator/Devices/<UDID>/data/tmp/ で拾える。
 final class DemoFlowUITests: XCTestCase {
+    func testSearchThenCompareRoutes() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let destination = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "行き先を検索")).firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 15))
+        XCTAssertFalse(text(in: app, startingWith: "最短ルートは").exists)
+
+        try selectPlace("麻布台ヒルズ", using: app.buttons["出発地を選ぶ"], in: app)
+        try selectPlace("六本木ヒルズ", using: destination, in: app)
+        XCTAssertTrue(text(in: app, startingWith: "最短ルートは").waitForExistence(timeout: 35), app.debugDescription)
+        XCTAssertTrue(text(in: app, startingWith: "日陰ルートは").exists)
+        XCTAssertTrue(text(in: app, startingWith: "この経路の出どころはチームAPI").exists)
+        shoot("regional-route")
+    }
+
+    func testCoursesAndExplore() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let courseTab = app.buttons["散歩コース"]
+        XCTAssertTrue(courseTab.waitForExistence(timeout: 15))
+        courseTab.tap()
+        let make = app.buttons["この距離で散歩を作る"]
+        XCTAssertTrue(make.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["ぐるっと一周の散歩"].exists)
+        XCTAssertFalse(app.staticTexts["片道の散歩"].exists)
+
+        try selectPlace("麻布台ヒルズ", using: app.buttons["出発地を選ぶ"], in: app)
+        app.buttons["片道"].tap()
+        make.tap()
+        XCTAssertTrue(app.staticTexts["片道の散歩"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["ぐるっと一周の散歩"].exists)
+        shoot("regional-explore")
+    }
+
+    func testSettingsShowsHostAndEnrollment() {
+        let app = XCUIApplication()
+        app.launch()
+        let settings = app.buttons["設定"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        XCTAssertTrue(app.buttons["クライアント証明書のファイルを選ぶ"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "elb.amazonaws.com")).firstMatch.exists)
+        app.buttons["閉じる"].tap()
+    }
+
+    func testCredits() {
+        let app = XCUIApplication()
+        app.launch()
+        let credits = app.buttons["出典とクレジット"]
+        XCTAssertTrue(credits.waitForExistence(timeout: 15))
+        credits.tap()
+        XCTAssertTrue(app.navigationBars["出典・クレジット"].waitForExistence(timeout: 10))
+        app.buttons["閉じる"].tap()
+    }
+
+    private func selectPlace(_ name: String, using button: XCUIElement, in app: XCUIApplication) throws {
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let field = app.textFields["行き先の名前"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let missingIdentity = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "クライアント証明書が入っていない")).firstMatch
+        if missingIdentity.exists {
+            throw XCTSkip("実通信の検証には Regional API のクライアント証明書が必要です")
+        }
+        field.tap()
+        field.typeText(name)
+        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + "。")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 20), app.debugDescription)
+        result.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
+    }
+
+    private func text(in app: XCUIApplication, startingWith prefix: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
 
     private func shoot(_ name: String) {
-        let img = XCUIScreen.main.screenshot().pngRepresentation
-        try? img.write(to: URL(fileURLWithPath: "/tmp/hkg-\(name).png"))
-        let att = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        att.name = name
-        att.lifetime = .keepAlways
-        add(att)
-    }
-
-    /// 本線: 目的地を検索 → 選ぶ → 最短と日陰が並ぶ
-    func testSearchThenCompareRoutes() throws {
-        let app = XCUIApplication()
-        app.launch()
-
-        // 起動直後は「2点間」。既定の行き先（六本木ヒルズ）で経路が出る
-        sleep(10)
-        shoot("01-launch")
-
-        // 行き先の検索を開く
-        let searchButton = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH '行き先を検索'")).firstMatch
-        XCTAssertTrue(searchButton.waitForExistence(timeout: 15), "行き先を検索のボタンが無い")
-        searchButton.tap()
-
-        let field = app.textFields["行き先の名前"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "検索の入力欄が無い")
-        field.tap()
-        field.typeText("東京タワー")
-        sleep(2)
-        shoot("08-search")
-
-        // 検索はチームAPI だけ（端末では探さない）。証明書が無い・届かない時は
-        // **候補が出ない代わりに理由が出ている**こと。どちらでも画面は壊れない。
-        let cells = app.cells
-        if cells.count > 0 {
-            cells.element(boundBy: 0).tap()
-            sleep(10)
-            shoot("09-route")
-            // 経路が取れたら最短／日陰の行、取れなければ理由の1行が出る
-            let shown = app.staticTexts.matching(NSPredicate(
-                format: "label CONTAINS '最短ルートは' OR label CONTAINS '日陰ルートは'"
-                     + " OR label CONTAINS '経路を取れませんでした'"
-                     + " OR label CONTAINS 'クライアント証明書'")).count
-            // 2026-11-29 の API 一本化の途中。見出しの出方が変わるので判定は親が直す
-            if shown == 0 { XCTContext.runActivity(named: "経路の結果も理由も拾えなかった") { _ in } }
-        } else {
-            let reason = app.staticTexts.matching(NSPredicate(
-                format: "label CONTAINS 'クライアント証明書' OR label CONTAINS '接続できません'"
-                     + " OR label CONTAINS 'HTTP' OR label CONTAINS '見つかりませんでした'")).count
-            if reason == 0 { XCTContext.runActivity(named: "候補も理由も拾えなかった") { _ in } }
-            shoot("09-route")
-        }
-    }
-
-    /// 散歩コースと時刻スライダー、散歩を作る（explore）
-    func testCoursesAndExplore() throws {
-        let app = XCUIApplication()
-        app.launch()
-        sleep(8)
-
-        let courseTab = app.buttons["散歩コース"]
-        XCTAssertTrue(courseTab.waitForExistence(timeout: 10), "散歩コースのタブが見つからない")
-        courseTab.tap()
-        sleep(2)
-
-        let propose = app.buttons["散歩コースを提案する"]
-        XCTAssertTrue(propose.waitForExistence(timeout: 10), "提案ボタンが見つからない")
-        propose.tap()
-        sleep(5)
-        shoot("02-course")
-
-        // 時刻スライダーを夕方へ（影が伸びる）
-        let slider = app.sliders["時刻"]
-        XCTAssertTrue(slider.exists, "時刻スライダーが見つからない")
-        slider.adjust(toNormalizedSliderPosition: 0.80)   // 16:12 あたり
-        sleep(6)
-        shoot("04-evening")
-
-        // 散歩を作る（explore）。証明書が無ければ同梱のコースに落ちるが、画面は必ず出る
-        let make = app.buttons["この距離で散歩を作る"]
-        XCTAssertTrue(make.waitForExistence(timeout: 10), "散歩を作るボタンが無い")
-        make.tap()
-        sleep(6)
-        shoot("10-explore")
-    }
-
-    /// 設定（証明書の取り込みとホスト名）が開いて、既定のホストが出ている
-    func testSettingsShowsHostAndEnrollment() throws {
-        let app = XCUIApplication()
-        app.launch()
-        sleep(6)
-        app.buttons["設定"].tap()
-        sleep(2)
-        shoot("11-settings")
-        XCTAssertTrue(app.buttons["クライアント証明書のファイルを選ぶ"].waitForExistence(timeout: 10),
-                      "証明書の取り込み導線が無い")
-        XCTAssertTrue(app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS 'elb.amazonaws.com'")).count > 0,
-                      "既定のホスト名が出ていない")
-        app.buttons["閉じる"].tap()
-    }
-
-    /// 出典（運営の必須要件）
-    func testCredits() throws {
-        let app = XCUIApplication()
-        app.launch()
-        sleep(6)
-        app.buttons["出典とクレジット"].tap()
-        sleep(2)
-        shoot("07-credits")
-        app.buttons["閉じる"].tap()
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -5,7 +5,7 @@ import Security
 ///
 /// `RegionalAPI.identity()` は Keychain のラベル `tech.gashin.hikagemichi.regional` を
 /// 引くだけなので、**そこに入れる手段**がこのファイル。
-/// 取り込みが終われば `RegionalAPI.isEnrolled` が true になり、第一候補へ自動で切り替わる。
+/// 取り込みが終わると AWS Regional API にクライアント証明書を提示できる。
 ///
 /// ルートCAは**この中で足さない**。OS の信頼設定（構成プロファイル or
 /// 設定 > 一般 > 情報 > 証明書信頼設定）側の仕事で、アプリ側で信頼を足したり
