@@ -1,9 +1,32 @@
+# ビルド生成物
 build/
 DerivedData/
 *.xcuserstate
 xcuserdata/
-.DS_Store
 *.ipa
 *.dSYM.zip
+*.xcresult
+
+# xcodegen が project.yml から作る物（コミットしない）
+*.xcodeproj/
+
+# 機材固有
 .simdevice
-Hikagemichi.xcodeproj/
+.DS_Store
+
+# 証明書・鍵・秘密（絶対にコミットしない）
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+*.mobileprovision
+*.mobileconfig
+.secrets/
+secrets/
+*.env
+.env*
+
+# スクリーンショットの原寸（docs/shots/ の縮小版だけコミットする）
+# 先頭の / が無いと docs/shots まで巻き込む
+/shots/

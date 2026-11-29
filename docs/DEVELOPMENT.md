@@ -1,0 +1,100 @@
+# 開発メモ（どこを触ればいいか）
+
+チームの他の人が触れるように、ファイルごとの役割を1行ずつ。
+使い方・罠は [`../README.md`](../README.md)。
+
+## 最初の1回
+
+```bash
+brew install xcodegen
+xcodegen generate     # project.yml → Hikagemichi.xcodeproj（生成物なので commit しない）
+open Hikagemichi.xcodeproj
+```
+
+`.xcodeproj` は gitignored。**Xcode でターゲットやファイルを足しても、`project.yml` に
+書かないと次の `xcodegen generate` で消える。** 構成の正典は `project.yml` ひとつ。
+
+## ターゲットは3つ
+
+| ターゲット | 何 | bundle id |
+|---|---|---|
+| `Hikagemichi` | 本体アプリ | `tech.gashin.hikagemichi` |
+| `HikagemichiClip` | App Clip（親の `AppClips/` に埋め込まれる） | `tech.gashin.hikagemichi.Clip` |
+| `HikagemichiUITests` | 通しで触って各画面を撮る UI テスト | `tech.gashin.hikagemichi.uitests` |
+
+**Clip は Sources を親と丸ごと共有している**（`HikagemichiApp.swift` だけ除外）。
+つまり `Sources/` に足したファイルは**両方に入る**。Clip に入れたくない物は
+`project.yml` の Clip 側 `excludes` に書く。リソースは共有していない
+（Clip には `Resources/courses.json` だけ。15MB の上限があるため）。
+
+## Sources/（UI）
+
+| ファイル | 役割 |
+|---|---|
+| `HikagemichiApp.swift` | **親アプリの入口**。`@main`。UI は `ContentView` 1つの Scene に閉じてある。**触ると Clip も巻き添えになるので触らない** |
+| `ContentView.swift` | 画面全部の司令塔。現在地・選択中のコース／スポット・時刻スライダー・影の再計算・API 呼び出しの順番をここで握る。一番大きい（354行） |
+| `MapScreen.swift` | `MKMapView` の `UIViewRepresentable` 包み。ピン・ルートの線（日向／日陰の塗り分け）・影のポリゴン・画角合わせ。POI 消しもここ |
+| `SpotCardsView.swift` | 下の横スワイプのカード。写真・名前・説明・そこまでの距離と分 |
+| `CreditsView.swift` | 「ⓘ」→ 出典・クレジット（運営の必須要件）。写真ごとの作者とライセンスも全件ここ |
+| `Theme.swift` | 色の定義。**彩度のある色はルート・現在地・選択中スポットの3つだけ**。増やさない |
+
+## Sources/（データ）
+
+| ファイル | 役割 |
+|---|---|
+| `Models.swift` | `Course` / `Spot` / `Building` / API のレスポンス型。JSON のスキーマを変えるならまずここ |
+| `CourseRepository.swift` | **データの入口はここ1箇所**。起動時に同梱 JSON を読み、API が返ったら `merge` で差し替える。古い配信を掴まない判定もここ |
+| `API.swift` | 第二候補＝自前の AWS Lambda Function URL。**エンドポイントの差し替えはこのファイルの定数1つ**。写真の S3 ベース URL も |
+| `RegionalAPI.swift` | 第一候補＝チームの EC2 Regional API（mTLS）。Keychain から identity を引いて `URLSession` の challenge に出す。証明書が無ければ即あきらめる（352行） |
+| `RegionalPlanner.swift` | Regional API を「コースの脚ごとに歩行経路を引く」形で使う層。1回押すごとの通信を10本以内に抑える |
+| `LocationProvider.swift` | 現在地。取れないときは会場（麻布台ヒルズ 35.6626, 139.7414）に落ちる |
+
+## Sources/（計算）
+
+| ファイル | 役割 |
+|---|---|
+| `SolarPosition.swift` | 太陽の高度と方位（NOAA Solar Calculator と同じ式）。ネットワーク不要・純関数 |
+| `ShadowEngine.swift` | 建物の底面を太陽の反対側へ `高さ ÷ tan(高度)` 押し出して凸包→`MKPolygon`。太陽が低すぎたら空を返す |
+| `RouteMath.swift` | 線に沿った距離・最近傍の点など、地図まわりの小さい計算 |
+
+## ClipSources/
+
+| ファイル | 役割 |
+|---|---|
+| `HikagemichiClipApp.swift` | **App Clip の入口**。`@main`。`ContentView` をそのまま出し、起動 URL（`NSUserActivityTypeBrowsingWeb`）を受ける。**`Sources/` に置かないこと**（親が拾って `@main` が2つになる） |
+
+## Resources/
+
+| ファイル | 中身 |
+|---|---|
+| `courses.json` | 実コース4本（麻布台・虎ノ門・麻布十番）、スポット計19、写真クレジット11件、出典の1行。**Clip にも入る** |
+| `buildings.json` | 会場周辺 188 棟の底面と高さ。手元の影の描画用。**Clip には入れていない** |
+| `Photos/` | 空（写真は S3 から取る。`API.photoBase`） |
+
+## 設定ファイル
+
+| ファイル | 役割 |
+|---|---|
+| `project.yml` | **構成の正典**。ターゲット・スキーム・ビルド設定。ここを直して `xcodegen generate` |
+| `Info.plist` | 親アプリ。位置情報の説明・縦固定・ライトモード固定 |
+| `Info-Clip.plist` | Clip。**`NSAppClip` 辞書と `NSLocationWhenInUseUsageDescription` が要る**（親から継承されない） |
+| `Hikagemichi.entitlements` | 親。`associated-appclip-app-identifiers` |
+| `HikagemichiClip.entitlements` | Clip。`parent-application-identifiers` と `appclips:` の associated domain |
+| `.simdevice` | 専用シミュレータの UDID。**機材固有なので gitignored**。自分の UDID を入れる |
+
+## UITests/
+
+`DemoFlowUITests.swift` — 押す→送る→スライダー→出典 まで通して、各状態を screenshot で `.xcresult` に残す。
+README に貼る画像はここから出している。
+
+## 触るときの決まり
+
+- **ビルドは `xcb` 経由**（この Mac では xcodebuild を全体で1本に絞っている）。他の Mac では `xcodebuild` に読み替え。
+- **`git add -A` を使わない。** 証明書・鍵・`.secrets/`・`build/` を巻き込む。個別パスだけ add。
+- **証明書と鍵は repo に入れない。** Regional API の identity は Keychain
+  （ラベル `tech.gashin.hikagemichi.regional`）から引く。
+- **スクリーンショットは `docs/shots/` に 600px の JPEG で置く。** 原寸の `shots/` は gitignored
+  （1枚2MBで repo が太る）。
+- **三段構えを崩さない。** Regional API が落ちても Lambda へ、Lambda が落ちても同梱 JSON へ。
+  どの段でもデモが最後まで動くこと。
+- **「日陰」と言い切らない。** 原意は「直達日射が少ない」。画面の文言を変えるときも守る。

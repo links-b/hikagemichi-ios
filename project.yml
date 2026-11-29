@@ -23,6 +23,34 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tech.gashin.hikagemichi
         INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: Hikagemichi.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: "NO"
+    dependencies:
+      # App Clip は親の AppClips/ に埋め込まれる
+      - target: HikagemichiClip
+        embed: true
+  HikagemichiClip:
+    type: application.on-demand-install-capable
+    platform: iOS
+    # 親と同じ 17.0。共有しているソースが iOS 17 の API
+    # (`.safeAreaPadding` / `containerRelativeFrame`) を使っているので 16.0 では通らない。
+    deploymentTarget: "17.0"
+    sources:
+      # ソースは親と全部共有。@main が2つになるので親の入口だけ外す。
+      - path: Sources
+        excludes:
+          - HikagemichiApp.swift
+      - path: ClipSources
+      # Resources は丸ごと入れない。buildings.json(25KB)は Clip では使わない。
+      - path: Resources/courses.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.gashin.hikagemichi.Clip
+        INFOPLIST_FILE: Info-Clip.plist
+        CODE_SIGN_ENTITLEMENTS: HikagemichiClip.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: "NO"
@@ -47,3 +75,13 @@ schemes:
     test:
       config: Debug
       targets: [HikagemichiUITests]
+  HikagemichiClip:
+    build:
+      targets:
+        HikagemichiClip: all
+    run:
+      config: Debug
+      # App Clip Experience の URL は実機配信しないと試せない。
+      # 起動して落ちないことだけ確認するための引数。
+      commandLineArguments:
+        "_XCAppClipURL https://hikagemichi.gashin.tech/walk?spot=azabudai": true
