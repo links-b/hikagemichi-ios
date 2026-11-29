@@ -59,8 +59,12 @@ enum RegionalAPI {
     /// Keychain に入れたクライアント識別情報のラベル
     static let identityLabel = "tech.gashin.hikagemichi.regional"
 
-    /// つながらない相手を長く待たない
+    /// つながらない相手を長く待たない（軽いエンドポイント用）
     static let timeout: TimeInterval = 2.5
+    /// 重いエンドポイント用。**実測で explore は 2.4 秒かかる**ので、2.5 秒だと
+    /// 成功するはずの応答を自分で切ってしまう（実際に `The request timed out` を踏んだ）。
+    /// 環境プロファイルの経路（サンプリングが入る）と explore はこちら。
+    static let slowTimeout: TimeInterval = 10
 
     /// 環境プロファイルが扱える直線距離の上限（api.md）
     static let shadeProfileMaxSeparationM: Double = 1500
@@ -100,8 +104,9 @@ enum RegionalAPI {
         guard let id = identity() else { return nil }
         let delegate = TokyoAPITLS(host: host, identity: id)
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout * 2
+        // セッションの上限はリクエスト単位の指定より優先されるので、重い方に合わせる
+        config.timeoutIntervalForRequest = slowTimeout
+        config.timeoutIntervalForResource = slowTimeout * 2
         config.waitsForConnectivity = false
         let s = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         cachedDelegate = delegate
@@ -183,7 +188,8 @@ enum RegionalAPI {
     /// `429` / `503` だけ再試行する。`4xx` は入力の問題なのでそのまま返す。
     private static let maxAttempts = 3
 
-    static func getRaw(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+    static func getRaw(_ url: URL, timeout: TimeInterval = RegionalAPI.timeout)
+        async throws -> (Data, HTTPURLResponse) {
         guard let session = session() else { throw Failure.notEnrolled }
         var attempt = 0
         while true {
@@ -254,9 +260,10 @@ enum RegionalAPI {
 
     /// JSON を取る。**Content-Type を見てから復号する**（生ラスタや protobuf を
     /// JSON として読もうとして意味不明な例外になるのを防ぐ）。
-    static func getJSON<T: Decodable>(_ type: T.Type, path: String, items: [URLQueryItem]) async throws -> T {
+    static func getJSON<T: Decodable>(_ type: T.Type, path: String, items: [URLQueryItem],
+                                      timeout: TimeInterval = RegionalAPI.timeout) async throws -> T {
         guard let u = url(path: path, items: items) else { throw Failure.unsupported("URL が長すぎます（768バイト上限）") }
-        let (data, http) = try await getRaw(u)
+        let (data, http) = try await getRaw(u, timeout: timeout)
         if http.statusCode == 204 { throw Failure.malformed("204（中身なし）") }
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         guard ct.contains("json") else { throw Failure.malformed("Content-Type が \(ct.isEmpty ? "不明" : ct)") }
@@ -710,7 +717,8 @@ enum RegionalAPI {
             URLQueryItem(name: "profile", value: profile.rawValue),
         ]
         if profile.isEnvironmental, let slot { items.append(URLQueryItem(name: "slot", value: slot)) }
-        return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking", items: items)
+        return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking", items: items,
+                                 timeout: profile.isEnvironmental ? slowTimeout : timeout)
     }
 
     /// 文字列で profile を渡す従来の形（呼び出し側の互換のため残す）
@@ -742,7 +750,8 @@ enum RegionalAPI {
             URLQueryItem(name: "mode", value: mode.rawValue),
         ]
         if let seed { items.append(URLQueryItem(name: "seed", value: String(seed))) }
-        return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking/explore", items: items)
+        return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking/explore", items: items,
+                                 timeout: slowTimeout)
     }
 
     // MARK: - スロット

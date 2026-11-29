@@ -471,7 +471,8 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 | **検索（入力→候補）同梱** | min 0.06 / **中央 0.26** / max 4.97 ms（2-gram 索引）。索引を使わず全件走査すると min 2.15 / 中央 2.95 / max 5.59 ms |
 | **検索（入力→候補）チームAPI** | 実測 約 300〜600ms（Amazon Location 経由） |
 | **ルート検索 → 線が出るまで（端末だけ）** | min **323** / 中央 **612** / max **827** ms（影込み・4本）。**サーバ経由だった時は約 900ms** なので、端末の方が速い |
-| ルート検索 → 線が出るまで（チームAPI） | **516ms**（walking + shade の2本＋塗り分けのサンプル） |
+| ルート検索 → 線が出るまで（チームAPI） | **366〜699ms**（walking + shade の2本＋塗り分けのサンプル） |
+| チームAPI の単発（実通信・`-probeapi`） | grid 129ms / snapshots 200ms / snapshot 56ms / samples 25ms / **region（zstd 64×64）60ms** / places 275ms / walking 30ms / **shade 274ms** / plateau tiles 104ms・mesh 186ms（GLB 247KB）・buildings 270ms（2,170棟） / lighting slots 14ms・tiles 45ms / osm tiles 39ms・tile 19ms（MVT 311KB） / **explore 2.4〜5.5秒** |
 | 時刻スライダー1段の影 | 中央 **0.95秒**（画面内 9,000棟・1400px に焼く）。コース4本の日陰率は 0.4ms |
 
 **影の焼き方で2回やり直した。** 経路の日陰判定を「影を1枚の画像に焼いてから点を引く」で
@@ -487,6 +488,17 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 - **`profile=walking` に `slot` を付けると 400 `invalid_walking_profile`。** 呼ぶ側で弾いている。
 - **環境プロファイル（shade / shade_wind）は直線 1.5km まで。** 超えると叩く前に落とす。
 - **クエリに素の `+` が入るとサーバ側で空白になる。** `percentEncodedQuery` の `+` を `%2B` に直す。
+- **`/v1/routes/walking/explore` は 2.4〜5.5 秒かかる。** クライアント側の 2.5 秒で切ると
+  **成功するはずの応答を自分で止める**（実際に `The request timed out` を踏んだ）。
+  環境プロファイルと explore だけ 10 秒にしてある。`URLSessionConfiguration` 側の上限が
+  リクエスト単位の指定より優先されるので、そちらも伸ばす。
+- **`mode=loop` は 422 のことも 200 のこともある**（12:40 は 422、14:15 は 1,222m で返った）。
+  先方の回答は「同じ道を使わないループがあるか判断できないまま探索上限に達したら 422」。
+  **422 なら片道で引き直す**（先方了解済み）。
+- **型が合わない所は実通信でしか分からなかった。** `String?` で受けていて落ちたのは3つ:
+  `source`（オブジェクト）・`axis_order`（配列 `["east","up","south"]`）・
+  `color`（オブジェクト）。1箇所の型違いで**応答まるごと読めなくなる**ので、
+  カタログの説明文は何が来ても落ちない型（`LooseValue`）で受けている。
 - **`source` は文字列ではなくオブジェクト**（`{"name":"OpenStreetMap","extract":"Geofabrik Kantō",…}`）。
   `String?` で受けると `typeMismatch` で**応答まるごと読めなくなる**。2026-11-29 に実機で踏んだ。
 - **metrics のキーは `mean_relative_uv_percent` と `mean_absolute_vertical_wind_mm_s`。**
@@ -530,10 +542,12 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 
 ## 既知の未解決
 
-- **`/v1/region`（生ラスタ）は型と検算まで入れたが、実通信での復号は未確認。**
-  画面がラスタ overlay を使っていないので叩いていない。zstd の復号器自体はビルドに入っている。
-- **`/v1/plateau/*`・`/v1/lighting/*`・`/v1/osm/tile` は型だけ。** GLB / KTX2 / MVT の
-  レンダラを載せていないので、バイト列と出どころを返すところまで。
+- **全ルートは実通信で1回ずつ叩いて確認済み**（`-probeapi`。上の表の数字がその実測）。
+  `/v1/region` は zstd を端末で展開して値まで読めた（64×64・有効 2,123/4,096・平均 27 W/m²）。
+- **ただし GLB / KTX2 / MVT の中身は解釈していない。** レンダラを載せていないので、
+  バイト列と出どころ（何バイト・どのタイル・どの atlas か）を返すところまで。
+- **`/v1/samples` は麻布台の2点で3層とも null が返った**（2026-11-29 12:30 / 14:15 とも）。
+  画面には「不明」と出る。**0 で埋めない。**
 - **テレメトリ（`POST /v1/telemetry`）は既定で送らない。** 設定で明示的に入れた時だけ。
 - **端末だけの経路は麻布台まわり（歩行グラフの bbox 内）だけ。** 外に出ると
   「出発地か目的地が歩行者ネットワークの外です」と出る。

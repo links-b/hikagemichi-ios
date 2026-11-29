@@ -93,6 +93,9 @@ struct ContentView: View {
             Perf.log("同梱の写真 \(audit.found)/\(audit.found + audit.missing.count) 枚"
                      + (audit.missing.isEmpty ? "（そろっています）" : "・足りない: \(audit.missing)"))
             if ProcessInfo.processInfo.arguments.contains("-benchroute") { benchRoute() }
+            if ProcessInfo.processInfo.arguments.contains("-probeapi") {
+                Task { await RegionalAPI.probeAll() }
+            }
             if ProcessInfo.processInfo.arguments.contains("-benchsearch") {
                 Task.detached(priority: .userInitiated) { PlaceIndex.shared.bench() }
             }

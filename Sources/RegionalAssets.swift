@@ -24,6 +24,28 @@ extension RegionalAPI {
 
     // MARK: - PLATEAU
 
+    /// 何が入っているか分からない値（オブジェクトだったり文字列だったり配列だったり）。
+    /// **実物を見ずに `String?` で受けると、1箇所の型違いで応答まるごと読めなくなる。**
+    /// 2026-11-29 の実通信で `axis_order`（配列）・`color`（オブジェクト）・`source`
+    /// （オブジェクト）の3つを踏んだので、カタログ系の説明文はこの型で受ける。
+    struct LooseValue: Decodable, CustomStringConvertible {
+        let text: String
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let v = try? c.decode(String.self) { text = v; return }
+            if let v = try? c.decode([String].self) { text = v.joined(separator: ","); return }
+            if let v = try? c.decode(Double.self) { text = String(v); return }
+            if let v = try? c.decode(Bool.self) { text = String(v); return }
+            if let v = try? c.decode([String: String].self) {
+                text = v.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " / ")
+                return
+            }
+            // それ以外（入れ子のオブジェクト等）は中身を見ない。読めなくして落とすよりマシ。
+            text = "（詳細あり）"
+        }
+        var description: String { text }
+    }
+
     struct PlateauCatalog: Decodable {
         struct LOD: Decodable {
             let bytes: Int?
@@ -51,12 +73,13 @@ extension RegionalAPI {
             let building_plans: Plans?
         }
         let dataset: String?
-        let source: String?
+        let source: LooseValue?
         let license: String?
         let attribution: String?
         let source_lod: String?
         let mesh_format: String?
-        let axis_order: String?
+        /// 実物は `["east","up","south"]` の**配列**
+        let axis_order: LooseValue?
         let unit: String?
         let vertical_reference: String?
         let world_crs: String?
@@ -172,10 +195,11 @@ extension RegionalAPI {
         let slot: String?
         let time_utc: String?
         let model: String?
-        let color: String?
-        let texcoord: String?
-        let texture_origin: String?
-        let material: String?
+        /// 実物は `{"output_space":"sRGB","tone_mapping":"reinhard",…}` の**オブジェクト**
+        let color: LooseValue?
+        let texcoord: LooseValue?
+        let texture_origin: LooseValue?
+        let material: LooseValue?
         let tiles: [Tile]
     }
 
@@ -238,9 +262,9 @@ extension RegionalAPI {
             let fields: [String: String]?
         }
         let dataset: String?
-        let attribution: String?
-        let license: String?
-        let source: String?
+        let attribution: LooseValue?
+        let license: LooseValue?
+        let source: LooseValue?
         let source_updated_utc: String?
         let format: String?
         let scheme: String?
@@ -383,5 +407,118 @@ struct GeoJSONGeometry: Decodable {
             }
             return out
         }
+    }
+}
+
+// MARK: - 全エンドポイントの疎通確認（`-probeapi`）
+
+extension RegionalAPI {
+    /// api.md の全ルートを1回ずつ叩いて、返ってきた中身の要点だけログに出す。
+    /// **画面からは呼ばない**（起動引数 `-probeapi` の時だけ）。
+    /// 「型は書いたが本当に読めるのか」を実通信で確かめるため。
+    static func probeAll() async {
+        guard isEnrolled else { Perf.log("probe: 証明書が無いので叩かない"); return }
+        func ok(_ name: String, _ body: @escaping () async throws -> String) async {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            do {
+                let s = try await body()
+                Perf.log(String(format: "probe %@ %.0fms → %@", name, (CFAbsoluteTimeGetCurrent() - t0) * 1000, s))
+            } catch {
+                let f = (error as? Failure) ?? classify(error)
+                Perf.log(String(format: "probe %@ %.0fms × %@", name, (CFAbsoluteTimeGetCurrent() - t0) * 1000, f.description))
+            }
+        }
+        let here = CLLocationCoordinate2D(latitude: 35.6618, longitude: 139.7421)
+        let there = CLLocationCoordinate2D(latitude: 35.660452, longitude: 139.729282)
+        var slot: String? = nil
+        var tile: String? = nil
+        var lightingSlot: String? = nil
+        var atlas: String? = nil
+
+        await ok("/v1/grid") { let g = try await grid(); return "cell \(g.cell_m ?? 0)m shape \(g.raster_shape ?? [])" }
+        await ok("/v1/snapshots") { let s = try await snapshots(); slot = s.latest; return "\(s.slots_utc.count)本 最新 \(s.latest ?? "-")" }
+        await ok("/v1/snapshot") {
+            let p = try await snapshot(slot: slot ?? slotString(for: Date()))
+            return "\(p.slot_utc ?? "-") 衛星雲=\(p.satellite_cloud.map(String.init) ?? "不明") 風=\(p.wind_model?.method ?? "不明")"
+        }
+        await ok("/v1/samples") {
+            let r = try await samples(points: [here, there], slot: slot)
+            return r.samples.map {
+                "UV \($0.uv_percent.map(String.init) ?? "不明")%/日射 \($0.direct_solar_w_m2.map(String.init) ?? "不明")/風 \($0.vertical_wind_mm_s.map(String.init) ?? "不明")"
+            }.joined(separator: " | ")
+        }
+        await ok("/v1/region") {
+            let r = try await region(slot: slot, layer: .solar, height: 64, width: 64, center: here)
+            let valid = r.values.compactMap { $0 }
+            let avg = valid.isEmpty ? nil : valid.reduce(0, +) / valid.count
+            return "\(r.height)x\(r.width) row \(r.row) col \(r.col) 有効 \(valid.count)/\(r.values.count) 平均 \(avg.map(String.init) ?? "不明") \(r.layer.units)"
+        }
+        await ok("/v1/places/search") {
+            let p = try await searchPlaces("東京タワー", limit: 3, near: here)
+            return p.map { "\($0.name)(\($0.kind) \($0.distanceM.map { Int($0) }.map(String.init) ?? "?")m)" }.joined(separator: ", ")
+        }
+        await ok("/v1/routes/walking") {
+            let r = try await walkingRoute(from: here, to: there, profile: .walking)
+            return "\(Int(r.properties?.distance_m ?? 0))m \(Int((r.properties?.estimated_duration_s ?? 0) / 60))分 頂点\(r.coordinates.count) 出典 \(r.source?.label ?? "-")"
+        }
+        await ok("/v1/routes/walking?profile=shade") {
+            let r = try await walkingRoute(from: here, to: there, profile: .shade, slot: slot)
+            let e = r.properties?.environment
+            return "\(e?.selection_state ?? "-") 目的\(e?.objectives_compared ?? []) 別経路=\(e?.selected_alternative.map(String.init) ?? "不明") 日陰 \(e?.metrics?.low_direct_sun_fraction.map { String(format: "%.3f", $0) } ?? "不明")"
+        }
+        await ok("/v1/routes/walking/explore(one_way)") {
+            let r = try await explore(from: here, distanceM: 1200, mode: .one_way)
+            return "\(Int(r.properties?.distance_m ?? 0))m 選び方 \(r.destination_selection ?? "-") 候補\(r.landmarks?.count ?? 0)件"
+        }
+        await ok("/v1/routes/walking/explore(loop)") {
+            let r = try await explore(from: here, distanceM: 1200, mode: .loop, seed: 42)
+            return "\(Int(r.properties?.distance_m ?? 0))m seed \(r.seed.map(String.init) ?? "-")"
+        }
+        await ok("/v1/plateau/tiles") {
+            let c = try await plateauTiles(bbox: BBox(west: 139.735, south: 35.655, east: 139.75, north: 35.67))
+            tile = c.tiles.first?.id
+            return "\(c.tiles.count)枚 先頭 \(c.tiles.first?.id ?? "-") 棟数 \(c.tiles.first?.buildings ?? 0)"
+        }
+        await ok("/v1/plateau/mesh") {
+            guard let tile else { return "タイルが無いので省略" }
+            let d = try await plateauMesh(tile: tile, lod: .overview)
+            return "GLB \(d.count) バイト"
+        }
+        await ok("/v1/plateau/buildings") {
+            guard let tile else { return "タイルが無いので省略" }
+            let b = try await plateauBuildings(tile: tile)
+            return "\(b.features.count) 棟"
+        }
+        await ok("/v1/lighting/slots") {
+            let l = try await lightingSlots(); lightingSlot = l.slots_utc.first
+            return "\(l.slots_utc.count)本 最新 \(l.slots_utc.first ?? "-")"
+        }
+        await ok("/v1/lighting/tiles") {
+            guard let lightingSlot else { return "スロットが無いので省略" }
+            let c = try await lightingTiles(slot: lightingSlot,
+                                            bbox: BBox(west: 139.735, south: 35.655, east: 139.75, north: 35.67))
+            atlas = c.tiles.first?.atlas
+            return "\(c.tiles.count)枚 方式 \(c.tiles.first?.method ?? "-") 天気 \(c.tiles.first?.weather?.source ?? "-")"
+        }
+        await ok("/v1/lighting/mesh") {
+            guard let lightingSlot, let atlas,
+                  let t = try? await lightingTiles(slot: lightingSlot).tiles.first?.tile else { return "省略" }
+            let d = try await lightingMesh(tile: t, surface: .ground, atlas: atlas)
+            return "GLB \(d.count) バイト"
+        }
+        await ok("/v1/lighting/texture") {
+            guard let lightingSlot, let t = try? await lightingTiles(slot: lightingSlot).tiles.first?.tile else { return "省略" }
+            let tex = try await lightingTexture(slot: lightingSlot, tile: t, surface: .ground, format: .png)
+            return "\(tex.format.rawValue) \(tex.bytes.count) バイト atlas \(tex.atlas?.prefix(8) ?? "-")"
+        }
+        await ok("/v1/osm/tiles") {
+            let c = try await osmTiles()
+            return "z\(c.minzoom ?? -1)〜\(c.maxzoom ?? -1) 層\(c.vector_layers?.count ?? 0) \(c.dataset ?? "-")"
+        }
+        await ok("/v1/osm/tile") {
+            let d = try await osmTile(z: 14, x: 14552, y: 6451)
+            return d == nil ? "204（空タイル）" : "MVT \(d!.count) バイト"
+        }
+        Perf.log("probe: 終わり")
     }
 }
