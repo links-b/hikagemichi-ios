@@ -101,6 +101,7 @@ struct MapScreen: UIViewRepresentable {
                     || ($0 as? RouteCasingPolyline)?.isPair == true
             })
             map.removeAnnotations(map.annotations.filter { $0 is EndpointAnnotation })
+            if route == nil { c.zoomedPairID = nil }   // 戻ってきた時にもう一度ルート全体に合わせる
             if let route {
                 var all: [MKMapPoint] = []
                 // 最短＝細いグレー。先に敷いて、日陰ルートを上に重ねる

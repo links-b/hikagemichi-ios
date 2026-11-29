@@ -19,11 +19,17 @@ final class DemoFlowUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // 1. 起動直後（地図と現在地）
-        sleep(6)
+        // 1. 起動直後＝2点間（最短 vs 日陰）。これが主役の画面
+        sleep(10)
         shoot(app, "01-launch")
 
-        // 2. 「散歩コースを提案」を押す
+        // 2. 「散歩コース」へ切り替える（起動時は 2点間 が開いている）
+        let courseTab = app.buttons["散歩コース"]
+        XCTAssertTrue(courseTab.waitForExistence(timeout: 10), "散歩コースのタブが見つからない")
+        courseTab.tap()
+        sleep(2)
+
+        // 3. 「散歩コースを提案」を押す
         let propose = app.buttons["散歩コースを提案する"]
         XCTAssertTrue(propose.waitForExistence(timeout: 10), "提案ボタンが見つからない")
         propose.tap()
