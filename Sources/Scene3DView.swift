@@ -309,6 +309,11 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         // （`clampCamera()`）。
         view.defaultCameraController.minimumVerticalAngle = Self.minElevationDeg
         view.defaultCameraController.maximumVerticalAngle = Self.maxElevationDeg
+        // **指で平行移動させない・自由カメラに切り替えさせない。**
+        // 2本指のドラッグで注視点ごと沈む経路と、勝手に .fly へ移って地面を突き抜ける
+        // 経路を、入口でふさぐ（残るズームと回転は `clampCamera()` が毎フレーム挟む）
+        view.cameraControlConfiguration.allowsTranslation = false
+        view.cameraControlConfiguration.autoSwitchToFreeCamera = false
         view.antialiasingMode = .multisampling2X
         view.isPlaying = true
         view.rendersContinuously = true           // 影が指に追いてくるように毎フレーム描く
@@ -593,58 +598,121 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
 
     // MARK: - fps の実測
 
+    // MARK: - カメラを地面の上に閉じ込める
+    //
+    // 2026-11-29 に「まだ地面を抜ける」と実機で出た。仰角だけ挟んでも**4つの別経路**で
+    // 下に行けたため、ここで全部ふさぐ:
+    //   ① ピンチで寄ると距離が縮み、仰角が範囲内でもカメラの高さが地面を割る
+    //      （例: 仰角10°・距離20m → 高さ 3.5m）→ **距離に下限**＋**高さから必要な仰角を逆算**
+    //   ② 2本指のドラッグ（translate）で**注視点ごと**上下に動く → 注視点の y を 0 に固定
+    //   ③ 注視点が街の外まで流れると地面の板の端が見える → 注視点を半径の 1.5 倍までに
+    //   ④ 慣性で一瞬だけ破れる → 毎フレーム最後に**ワールド座標の y を強制**
+    // さらに `allowsTranslation` と `autoSwitchToFreeCamera` を切って、
+    // そもそも指で平行移動・自由カメラに移れないようにしている（`attach`）。
+
     /// カメラの仰俯角の許す範囲（度）。下は地平線より上、上は真上を向ききらない所。
     static let minElevationDeg: Float = 5
     static let maxElevationDeg: Float = 80
-    /// どんなに引いてもカメラの目の高さはこれより下げない（m）
-    static let minCameraHeight: Float = 3
+    /// **カメラの目の高さの下限（m）。これを毎フレーム必ず上回らせる。**
+    static let minCameraHeight: Float = 30
+    /// 注視点との距離の下限（m）。寄りすぎてビルの中に入るのを止める
+    static let minDistance: Float = 60
 
-    /// **地面の裏に回り込ませない。** `allowsCameraControl` の回転は OS 側が
-    /// カメラの transform を直接書き換えるので、書き換わった結果を毎フレーム挟み直す。
-    /// 範囲の中にいる時は一切触らない（触ると慣性が死ぬ）。
+    private var maxDistance: Float { Float(radiusMeters * 4) }
+    private var maxTargetRadius: Float { Float(radiusMeters * 1.5) }
+
+    /// **毎フレームの最後に呼ぶ。** 範囲の中にいる時は一切書き換えない（慣性を殺さないため）。
     private func clampCamera() {
-        guard let cam = view?.pointOfView else { return }
-        let p = cam.position
-        let horiz = (p.x * p.x + p.z * p.z).squareRoot()
-        let dist = max(1, (p.x * p.x + p.y * p.y + p.z * p.z).squareRoot())
-        let elev = atan2(p.y, max(0.001, horiz)) * 180 / .pi
-        let tooLow = elev < Self.minElevationDeg || p.y < Self.minCameraHeight
-        let tooHigh = elev > Self.maxElevationDeg
-        guard tooLow || tooHigh else { return }
-        let e = min(Self.maxElevationDeg, max(Self.minElevationDeg, elev)) * .pi / 180
-        let az = atan2(p.x, -p.z)       // 0 = 北（-z）向き
+        guard let view, let cam = view.pointOfView else { return }
+        let ctrl = view.defaultCameraController
+
+        // ② ③ 注視点は地面の上・街の中に留める
+        var target = ctrl.target
+        var movedTarget = false
+        if abs(target.y) > 0.01 { target.y = 0; movedTarget = true }
+        let th = (target.x * target.x + target.z * target.z).squareRoot()
+        if th > maxTargetRadius {
+            let k = maxTargetRadius / th
+            target.x *= k; target.z *= k
+            movedTarget = true
+        }
+        if movedTarget { ctrl.target = target }
+
+        let p = cam.worldPosition
+        let vx = p.x - target.x, vy = p.y - target.y, vz = p.z - target.z
+        let dist0 = max(0.001, (vx * vx + vy * vy + vz * vz).squareRoot())
+        // ① 距離の下限・上限
+        let dist = min(maxDistance, max(Self.minDistance, dist0))
+        let horiz = (vx * vx + vz * vz).squareRoot()
+        let elev = atan2(vy, max(0.001, horiz)) * 180 / .pi
+        // ① その距離で高さ下限を満たすのに必要な最小の仰角（sin θ = 必要な高さ / 距離）
+        let needY = target.y + Self.minCameraHeight
+        let needSin = min(0.99, max(0, (needY - target.y) / dist))
+        let minElev = max(Self.minElevationDeg, asin(needSin) * 180 / .pi)
+        let elevClamped = min(Self.maxElevationDeg, max(minElev, elev))
+
+        let changed = movedTarget
+            || abs(dist - dist0) > 0.01
+            || abs(elevClamped - elev) > 0.01
+            || p.y < needY - 0.01            // ④ 高さは理由を問わず強制
+        guard changed else { return }
+
+        let e = elevClamped * .pi / 180
+        let az = atan2(vx, -vz)              // 0 = 北（-z）向き
         let h = dist * cos(e)
-        let y = max(Self.minCameraHeight, dist * sin(e))
-        cam.position = SCNVector3(h * sin(az), y, -h * cos(az))
-        cam.look(at: view?.defaultCameraController.target ?? SCNVector3Zero)
+        let y = max(needY, target.y + dist * sin(e))
+        cam.worldPosition = SCNVector3(target.x + h * sin(az), y, target.z - h * cos(az))
+        cam.look(at: target)
     }
 
-    /// `-camdive` の時だけ。**地面の裏に回り込ませない**クランプを確かめるため、
-    /// 60フレーム目にピッチを思い切り下げる（指で下げきったのと同じことを機械でやる）。
-    private var diveFrame = 0
-    private var diveMin: Float = 999, diveMax: Float = -999, diveMinY: Float = 1e9
-    private func driveDive() {
-        guard ProcessInfo.processInfo.arguments.contains("-camdive"), let view else { return }
-        diveFrame += 1
+    // MARK: - カメラの閉じ込めを機械で確かめる
+
+    /// `-camdive <度/フレーム>`（回す）・`-camzoom <m/フレーム>`（寄る）・
+    /// `-campan <m/フレーム>`（平行移動）を 60〜200 フレーム目まで振り切って、
+    /// その間の**仰角・高さ・距離の最小値**を 210 フレーム目に出す。
+    private var testFrame = 0
+    private var minSeenElev: Float = 999, maxSeenElev: Float = -999
+    private var minSeenY: Float = 1e9, minSeenDist: Float = 1e9
+
+    private func driveCameraTest() {
         let args = ProcessInfo.processInfo.arguments
-        var step: Float = 25
-        if let i = args.firstIndex(of: "-camdive"), i + 1 < args.count, let v = Float(args[i + 1]) { step = v }
-        if (60...200).contains(diveFrame) {
-            view.defaultCameraController.rotateBy(x: 0, y: step)   // 指で振り切ったのと同じ
+        func value(_ name: String, _ fallback: Float) -> Float? {
+            guard let i = args.firstIndex(of: name) else { return nil }
+            if i + 1 < args.count, let v = Float(args[i + 1]) { return v }
+            return fallback
+        }
+        let dive = value("-camdive", 25), zoom = value("-camzoom", 40), pan = value("-campan", 30)
+        guard dive != nil || zoom != nil || pan != nil, let view else { return }
+        testFrame += 1
+        let ctrl = view.defaultCameraController
+        if (60...200).contains(testFrame) {
+            if let d = dive { ctrl.rotateBy(x: 0, y: d) }
+            // 指のピンチと同じ：カメラ空間の -z が前（寄る）
+            if let z = zoom { ctrl.translateInCameraSpaceBy(x: 0, y: 0, z: -z) }
+            // 2本指のドラッグと同じ
+            if let t = pan { ctrl.translateInCameraSpaceBy(x: t, y: t, z: 0) }
             if let cam = view.pointOfView {
-                let p = cam.position
-                let e = atan2(p.y, max(0.001, (p.x * p.x + p.z * p.z).squareRoot())) * 180 / .pi
-                diveMin = min(diveMin, e); diveMax = max(diveMax, e); diveMinY = min(diveMinY, p.y)
+                let p = cam.worldPosition
+                let tg = ctrl.target
+                let vx = p.x - tg.x, vy = p.y - tg.y, vz = p.z - tg.z
+                let d = (vx * vx + vy * vy + vz * vz).squareRoot()
+                let e = atan2(vy, max(0.001, (vx * vx + vz * vz).squareRoot())) * 180 / .pi
+                minSeenElev = min(minSeenElev, e); maxSeenElev = max(maxSeenElev, e)
+                minSeenY = min(minSeenY, p.y); minSeenDist = min(minSeenDist, d)
             }
         }
-        if diveFrame == 210 {
-            Perf.log(String(format: "Scene3D: -camdive(%.0f/フレーム×140) 仰角 %.1f°〜%.1f° 最低の高さ %.0fm",
-                            step, diveMin, diveMax, diveMinY))
+        if testFrame == 210 {
+            let tg = ctrl.target
+            Perf.log(String(format: "Scene3D: カメラ振り切り(dive %@ / zoom %@ / pan %@ ×140フレーム) → 仰角 %.1f°〜%.1f°・最低の高さ %.1fm・最短の距離 %.0fm・注視点 y %.2f",
+                            dive.map { String(format: "%.0f", $0) } ?? "—",
+                            zoom.map { String(format: "%.0f", $0) } ?? "—",
+                            pan.map { String(format: "%.0f", $0) } ?? "—",
+                            minSeenElev, maxSeenElev, minSeenY, minSeenDist, tg.y))
         }
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        driveDive()
+        driveCameraTest()
         if bench == nil { clampCamera() }
         if !reportedFirstFrame {
             reportedFirstFrame = true

@@ -12,7 +12,11 @@ final class SpotAnnotation: NSObject, MKAnnotation {
     /// 発着が同じ地点のコースで、始点と終点を 1 本にまとめたピンか
     let isStartGoal: Bool
 
+    /// 丸マーカーに出す写真を引くための元データ
+    let spot: Spot
+
     init(spot: Spot, index: Int, covers: [Int], isStartGoal: Bool) {
+        self.spot = spot
         self.coordinate = spot.coordinate
         self.title = isStartGoal ? "スタート/ゴール" : spot.name
         self.subtitle = spot.note
@@ -22,8 +26,14 @@ final class SpotAnnotation: NSObject, MKAnnotation {
     }
 }
 
-/// 全画面の地図。よくある地図アプリの見た目に寄せ、装飾は足さない。
-struct MapScreen: UIViewRepresentable {
+/// 全画面の地図＋スポットの詳細。
+///
+/// 地図そのものは `MapCanvas`（MKMapView）。スポットの丸を押した時に出す
+/// 「写真が全体に広がる詳細」は、ContentView に手を入れずここで完結させる。
+/// ContentView の ZStack では地図が一番下の層なので、`ZStack` に重ねるだけだと
+/// 上のバーと下のパネルに隠れる。なので `fullScreenCover` で上に出し、
+/// cover 自身のスライドは止めて（`disablesAnimations`）、中身を spring で広げている。
+struct MapScreen: View {
     let course: Course?
     let field: ShadowEngine.Field?
     let spots: [Spot]
@@ -32,6 +42,55 @@ struct MapScreen: UIViewRepresentable {
     @Binding var selectedIndex: Int
     /// 地図を動かし終わった時に、いま映っている範囲を知らせる（影はこの範囲だけ作る）
     var onVisibleRectChange: (MKMapRect) -> Void = { _ in }
+
+    @State private var detailOpen = false
+    /// 押した丸の画面上の位置（詳細が広がる起点）
+    @State private var detailAnchor: UnitPoint = .center
+
+    var body: some View {
+        MapCanvas(course: course, field: field, spots: spots, comparison: comparison,
+                  selectedIndex: $selectedIndex,
+                  onVisibleRectChange: onVisibleRectChange,
+                  onOpenDetail: { anchor in
+                      detailAnchor = anchor
+                      detailOpen = true
+                  })
+            .fullScreenCover(isPresented: $detailOpen) {
+                if let course, !course.spots.isEmpty {
+                    SpotDetailView(course: course, index: $selectedIndex,
+                                   anchor: detailAnchor,
+                                   onClose: { withTransaction(noAnim) { detailOpen = false } })
+                        .background(Color.black.ignoresSafeArea())
+                }
+            }
+            .transaction { $0.disablesAnimations = true }   // cover のスライドを止める（中身が spring で広がる）
+            // スクリーンショットの自動確認用（指で押せない所で詳細の見た目を見る）
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-autodetail") else { return }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard course != nil else { return }
+                detailAnchor = UnitPoint(x: 0.78, y: 0.28)
+                detailOpen = true
+            }
+    }
+
+    private var noAnim: Transaction {
+        var t = Transaction()
+        t.disablesAnimations = true
+        return t
+    }
+}
+
+/// MKMapView の素の地図。よくある地図アプリの見た目に寄せ、装飾は足さない。
+struct MapCanvas: UIViewRepresentable {
+    let course: Course?
+    let field: ShadowEngine.Field?
+    let spots: [Spot]
+    var comparison: RouteComparison? = nil
+    @Binding var selectedIndex: Int
+    var onVisibleRectChange: (MKMapRect) -> Void = { _ in }
+    /// スポットの丸が押された（画面上の位置を単位座標で渡す）
+    var onOpenDetail: (UnitPoint) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -188,7 +247,7 @@ struct MapScreen: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
-        var parent: MapScreen
+        var parent: MapCanvas
         var shadowSignature: String = "init"
         var routeSignature: String? = "init"
         var zoomedCourseID: String? = nil
@@ -196,11 +255,11 @@ struct MapScreen: UIViewRepresentable {
         var shadowOverlay: ShadowOverlay? = nil
         var pairSignature: String = "init"
         var zoomedPairID: String? = nil
-        init(_ parent: MapScreen) { self.parent = parent }
+        init(_ parent: MapCanvas) { self.parent = parent }
 
         func applySelection(on map: MKMapView) {
             for case let a as SpotAnnotation in map.annotations {
-                (map.view(for: a) as? SpotPinView)?.applySelection(a.covers.contains(selected))
+                (map.view(for: a) as? (any SelectablePin))?.applySelection(a.covers.contains(selected))
             }
         }
 
@@ -255,12 +314,11 @@ struct MapScreen: UIViewRepresentable {
                 return view
             }
             guard let spot = annotation as? SpotAnnotation else { return nil }
-            let id = "spot"
-            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? SpotPinView)
-                ?? SpotPinView(annotation: spot, reuseIdentifier: id)
+            let id = "spotPhoto"
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? SpotPhotoPinView)
+                ?? SpotPhotoPinView(annotation: spot, reuseIdentifier: id)
             view.annotation = spot
-            view.configure(number: spot.index + 1, title: spot.title ?? "",
-                           isStartGoal: spot.isStartGoal)
+            view.configure(spot)
             view.applySelection(spot.covers.contains(self.selected))
             return view
         }
@@ -269,6 +327,12 @@ struct MapScreen: UIViewRepresentable {
             guard let spot = view.annotation as? SpotAnnotation else { return }
             mapView.deselectAnnotation(spot, animated: false)
             parent.selectedIndex = spot.index
+            // 押した丸の位置を単位座標にして渡す（詳細がそこから広がる）
+            let pt = mapView.convert(spot.coordinate, toPointTo: mapView)
+            let size = mapView.bounds.size
+            let anchor = UnitPoint(x: size.width > 0 ? min(1, max(0, pt.x / size.width)) : 0.5,
+                                   y: size.height > 0 ? min(1, max(0, pt.y / size.height)) : 0.5)
+            parent.onOpenDetail(anchor)
         }
     }
 }
@@ -337,8 +401,13 @@ final class RoutePolyline: MKPolyline {
     var isPair = false
 }
 
+/// 選択中かどうかで見た目を変えられるピン
+protocol SelectablePin: AnyObject {
+    func applySelection(_ selected: Bool)
+}
+
 /// 白い丸に番号。選択中だけ青。
-final class SpotPinView: MKAnnotationView {
+final class SpotPinView: MKAnnotationView, SelectablePin {
     private let label = UILabel()
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
@@ -455,5 +524,96 @@ extension RoutePolyline {
         var coords = fallback
         guard coords.count >= 2 else { return [] }
         return [RoutePolyline(coordinates: &coords, count: coords.count)]
+    }
+}
+
+
+/// スポットの写真を丸く切り抜いたマーカー。白い縁＋影。選択中は少し大きく、縁が青。
+/// 写真が無いスポットは番号の丸で代わりを出す（崩さない）。
+final class SpotPhotoPinView: MKAnnotationView, SelectablePin {
+    private let ring = UIView()
+    private let photo = UIImageView()
+    private let number = UILabel()
+    private let badge = UILabel()
+    private static let size: CGFloat = 58
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        let s = Self.size
+        frame = CGRect(x: 0, y: 0, width: s, height: s)
+        centerOffset = .zero
+        backgroundColor = .clear
+        // 影は丸く切り抜かない層に出す（clipsToBounds と同じ層に置くと消える）
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 4
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+
+        ring.frame = bounds
+        ring.backgroundColor = .white
+        ring.layer.cornerRadius = s / 2
+        ring.layer.borderWidth = 3
+        ring.layer.borderColor = UIColor.white.cgColor
+        ring.clipsToBounds = true
+        addSubview(ring)
+
+        photo.frame = ring.bounds.insetBy(dx: 3, dy: 3)
+        photo.layer.cornerRadius = photo.bounds.width / 2
+        photo.clipsToBounds = true
+        photo.contentMode = .scaleAspectFill
+        photo.backgroundColor = UIColor(white: 0.90, alpha: 1)
+        ring.addSubview(photo)
+
+        number.frame = ring.bounds
+        number.textAlignment = .center
+        number.font = .systemFont(ofSize: 19, weight: .bold)
+        number.textColor = UIColor(white: 0.12, alpha: 1)
+        number.isHidden = true
+        ring.addSubview(number)
+
+        // 写真の上に出す小さい順番の札（何番目のスポットかが丸だけでも分かるように）
+        badge.frame = CGRect(x: s - 24, y: s - 20, width: 24, height: 18)
+        badge.textAlignment = .center
+        badge.font = .systemFont(ofSize: 11, weight: .heavy)
+        badge.textColor = .white
+        badge.backgroundColor = UIColor(white: 0.1, alpha: 0.85)
+        badge.layer.cornerRadius = 9
+        badge.layer.borderWidth = 1.5
+        badge.layer.borderColor = UIColor.white.cgColor
+        badge.clipsToBounds = true
+        addSubview(badge)
+
+        isAccessibilityElement = true
+        accessibilityTraits = [.button]
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ a: SpotAnnotation) {
+        let title = a.title ?? a.spot.name
+        if let img = SpotImageStore.image(a.spot.photo) {
+            photo.image = img
+            photo.isHidden = false
+            number.isHidden = true
+        } else {
+            photo.image = nil
+            photo.isHidden = true
+            number.isHidden = false
+            number.text = a.isStartGoal ? "発着" : "\(a.index + 1)"
+            number.font = .systemFont(ofSize: a.isStartGoal ? 13 : 19, weight: .bold)
+        }
+        badge.text = a.isStartGoal ? "発着" : "\(a.index + 1)"
+        badge.font = .systemFont(ofSize: a.isStartGoal ? 9 : 11, weight: .heavy)
+        badge.isHidden = photo.isHidden
+        accessibilityLabel = (a.isStartGoal ? "スタートとゴール、\(title)" : "スポット\(a.index + 1)、\(title)")
+            + "。写真と詳細を開きます"
+    }
+
+    func applySelection(_ selected: Bool) {
+        ring.layer.borderColor = (selected ? Theme.routeBlueUI : UIColor.white).cgColor
+        ring.layer.borderWidth = selected ? 4 : 3
+        number.textColor = selected ? Theme.routeBlueUI : UIColor(white: 0.12, alpha: 1)
+        transform = selected ? CGAffineTransform(scaleX: 1.16, y: 1.16) : .identity
+        layer.shadowOpacity = selected ? 0.4 : 0.3
+        accessibilityTraits = selected ? [.button, .selected] : [.button]
     }
 }

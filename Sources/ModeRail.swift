@@ -11,34 +11,50 @@ struct ModeRail: View {
     @Binding var mode: ContentView.Mode
 
     var body: some View {
-        VStack(spacing: 8) {
-            ForEach(ContentView.Mode.allCases) { m in
-                Button { mode = m } label: { chip(m, on: m == mode) }
+        // Apple のマップの操作群と同じで、**3つを1枚の板にまとめる**。
+        // 丸い箱を3つ浮かせると、同じ系統の操作に見えず安っぽくなる。
+        VStack(spacing: 0) {
+            ForEach(Array(ContentView.Mode.allCases.enumerated()), id: \.element.id) { i, m in
+                if i > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.10))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 10)
+                }
+                Button { mode = m } label: { item(m, on: m == mode) }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(m.a11yLabel)
                     .accessibilityAddTraits(m == mode ? [.isButton, .isSelected] : [.isButton])
             }
         }
+        .frame(width: 58)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
     }
 
-    private func chip(_ m: ContentView.Mode, on: Bool) -> some View {
-        VStack(spacing: 3) {
-            glyph(m, on: on).frame(width: 24, height: 24)
-            // 3D は字そのものがアイコンなので、下に同じ字を重ねない
+    private func item(_ m: ContentView.Mode, on: Bool) -> some View {
+        VStack(spacing: 2) {
+            // 3D は字そのものがアイコンなので、22pt の枠に押し込めると「…」になる
+            glyph(m, on: on).frame(width: m == .view3d ? 44 : 22, height: 22)
             if m != .view3d {
                 Text(m.label)
                     .font(.system(size: 9, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
         }
         .foregroundStyle(on ? Color.white : Theme.ink)
-        .frame(width: 56, height: 56)
-        .background(on ? Theme.routeBlue : Theme.surface.opacity(0.97))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .stroke(on ? Color.clear : Theme.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-        .animation(.easeOut(duration: 0.15), value: on)
+        .frame(width: 58, height: 54)
+        .background {
+            if on {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Theme.routeBlue)
+                    .padding(4)
+            }
+        }
+        .contentShape(Rectangle())
+        .animation(.easeOut(duration: 0.16), value: on)
     }
 
     @ViewBuilder
@@ -47,7 +63,9 @@ struct ModeRail: View {
         case .pair:   PairGlyph()
         case .course: LoopGlyph()
         case .view3d:
-            Text("3D").font(.system(size: 16, weight: .heavy, design: .rounded))
+            Text("3D")
+                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                .fixedSize()
         }
     }
 }

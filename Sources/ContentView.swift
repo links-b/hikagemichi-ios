@@ -199,7 +199,7 @@ struct ContentView: View {
                     searchTarget = .origin
                     showSearch = true
                 }
-                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 38)
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5).padding(.leading, 46)
                 fieldRow(icon: "magnifyingglass",
                          text: destination?.name ?? "行き先を検索",
                          placeholder: destination == nil,
@@ -209,11 +209,11 @@ struct ContentView: View {
                     showSearch = true
                 }
             }
-            .background(Theme.surface.opacity(0.98))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            .background(.regularMaterial,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
         case .course:
             HStack(spacing: 10) {
                 Image(systemName: "smallcircle.filled.circle")
@@ -222,12 +222,12 @@ struct ContentView: View {
                     .font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12).frame(minHeight: 48)
-            .background(Theme.surface.opacity(0.98))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            .padding(.horizontal, 14).frame(minHeight: 52)
+            .background(.regularMaterial,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("散歩は現在地から作ります")
         case .view3d:
@@ -254,7 +254,7 @@ struct ContentView: View {
                 Image(systemName: "chevron.right")
                     .font(.footnote).foregroundStyle(Theme.inkSecondary)
             }
-            .padding(.horizontal, 12).frame(minHeight: 48)
+            .padding(.horizontal, 14).frame(minHeight: 52)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(a11y)
@@ -275,10 +275,9 @@ struct ContentView: View {
             .font(.title3)
             .foregroundStyle(Theme.ink)
             .frame(width: 44, height: 44)
-            .background(Theme.surface.opacity(0.96))
-            .clipShape(Circle())
-            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+            .background(.regularMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
     }
 
     private var courseBadgeRow: some View {
