@@ -145,3 +145,74 @@ extension RegionalEnrollment {
         }
     }
 }
+
+// MARK: - PKCS#12 を使わない経路（実機の `SecPKCS12Import` が狭いため）
+
+extension RegionalEnrollment {
+
+    /// **鍵と証明書を別々に Keychain へ入れて、識別情報を OS に組ませる。**
+    ///
+    /// 罠（2026-11-29 実機）: `SecPKCS12Import` は **macOS / シミュレータでは通るのに
+    /// 実機で落ちる**。シミュレータは母艦の Security.framework を使うので
+    /// AES-256(PBES2) の `.p12` を開けるが、実機の実装は対応が狭く
+    /// `errSecPkcs12VerifyFailure` を返す。「シミュレータで18本とも 200 だったのに
+    /// 実機だけ証明書が入らない」はこれ。だから `.p12` を**唯一の経路にしない**。
+    ///
+    /// ここでは PKCS#1 の秘密鍵 PEM と証明書 PEM を直に読み、
+    /// 同じラベルで両方を Keychain に入れる。公開鍵が一致する鍵と証明書が揃うと
+    /// iOS が `kSecClassIdentity` を自分で作るので、`SecIdentity` として引ける。
+    @discardableResult
+    static func importPEM(certPEM: String, keyPEM: String) throws -> Summary? {
+        guard let certDER = firstPEMBlock(certPEM, kind: "CERTIFICATE"),
+              let cert = SecCertificateCreateWithData(nil, certDER as CFData) else {
+            throw Failure.cannotRead("証明書 PEM を読めません")
+        }
+        guard let keyDER = firstPEMBlock(keyPEM, kind: "RSA PRIVATE KEY") else {
+            throw Failure.cannotRead("秘密鍵 PEM（PKCS#1）を読めません")
+        }
+        var keyErr: Unmanaged<CFError>?
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+        ]
+        guard let key = SecKeyCreateWithData(keyDER as CFData, attrs as CFDictionary, &keyErr) else {
+            throw Failure.cannotRead("秘密鍵を作れません（\(keyErr?.takeRetainedValue().localizedDescription ?? "不明")）")
+        }
+
+        remove()
+
+        let label = RegionalAPI.identityLabel
+        let addKey: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecValueRef as String: key,
+            kSecAttrLabel as String: label,
+            kSecAttrApplicationTag as String: Data(label.utf8),
+        ]
+        let ks = SecItemAdd(addKey as CFDictionary, nil)
+        guard ks == errSecSuccess || ks == errSecDuplicateItem else { throw Failure.keychain(ks) }
+
+        let addCert: [String: Any] = [
+            kSecClass as String: kSecClassCertificate,
+            kSecValueRef as String: cert,
+            kSecAttrLabel as String: label,
+        ]
+        let cs = SecItemAdd(addCert as CFDictionary, nil)
+        guard cs == errSecSuccess || cs == errSecDuplicateItem else { throw Failure.keychain(cs) }
+
+        RegionalAPI.resetSession()
+        guard let s = summary() else { throw Failure.noIdentity }
+        return s
+    }
+
+    /// PEM の最初の `-----BEGIN <kind>-----` ブロックを DER にして返す。
+    private static func firstPEMBlock(_ pem: String, kind: String) -> Data? {
+        var body = ""
+        var inside = false
+        for line in pem.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.contains("BEGIN \(kind)") { inside = true; body = ""; continue }
+            if line.contains("END \(kind)") { break }
+            if inside { body += line.trimmingCharacters(in: .whitespaces) }
+        }
+        return body.isEmpty ? nil : Data(base64Encoded: body)
+    }
+}

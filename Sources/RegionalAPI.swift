@@ -86,6 +86,13 @@ enum RegionalAPI {
         config.timeoutIntervalForRequest = slowTimeout
         config.timeoutIntervalForResource = slowTimeout * 2
         config.waitsForConnectivity = false
+        // **TLS 1.3 だとクライアント証明書を聞かれない**（2026-11-29 実測）。
+        // TLS 1.3 は CertificateRequest をサーバ証明書より先に読むので、CFNetwork は
+        // `NSURLAuthenticationMethodClientCertificate` の challenge を出さないまま
+        // 空の証明書を送り、サーバから fatal alert（-9802）で切られる。
+        // 画面には「TLS エラー」としか出ないので原因が見えない。1.2 に落とすと
+        // ちゃんと聞いてくるので mTLS が通る。
+        config.tlsMaximumSupportedProtocolVersion = .TLSv12
         config.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 0, directory: nil)
         let s = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         cachedDelegate = delegate
@@ -785,12 +792,18 @@ final class TokyoAPITLS: NSObject, URLSessionTaskDelegate {
         if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
             // サーバ証明書は私設CA。端末に入れてもらう代わりに**同梱CAを信頼の起点に足して**
             // 普通に検証する（鎖もホスト名も確かめる。検証は切っていない）。
-            guard space.host.caseInsensitiveCompare(host) == .orderedSame,
-                  let trust = space.serverTrust,
-                  let cred = RegionalBundledCredentials.evaluate(trust, host: space.host) else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
+            guard space.host.caseInsensitiveCompare(host) == .orderedSame else {
+                Perf.log("ホスト違いで切りました: \(space.host)")
+                completionHandler(.cancelAuthenticationChallenge, nil); return
             }
+            guard let trust = space.serverTrust else {
+                Perf.log("serverTrust が取れません")
+                completionHandler(.cancelAuthenticationChallenge, nil); return
+            }
+            guard let cred = RegionalBundledCredentials.evaluate(trust, host: space.host) else {
+                completionHandler(.cancelAuthenticationChallenge, nil); return
+            }
+            Perf.log("サーバ証明書OK（同梱CAで通りました）")
             completionHandler(.useCredential, cred)
             return
         }
