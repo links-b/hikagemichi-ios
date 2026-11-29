@@ -9,7 +9,6 @@ struct ContentView: View {
     @State private var apiRevision = RegionalAPI.configurationRevision
     @State private var showCredits = false
     @State private var showSettings = false
-    @State private var showMapData = false
     @State private var incomingP12: URL?
     @State private var searchTarget: SearchTarget?
     @State private var start: PlaceHit?
@@ -22,7 +21,8 @@ struct ContentView: View {
     @State private var solarOverlay: RegionalSolarOverlay?
     @State private var solarWindow: RegionalSolarOverlay.Window?
     @State private var solarStatus: String?
-    @State private var showsGroundTextures = true
+    /// 地面はチームが焼いた（ベイク済み）テクスチャだけを使う。切り替えは本人の指示で廃止。
+    private let showsGroundTextures = true
     @State private var groundViewport: RegionalGroundTexture.Viewport?
     @State private var groundTextures: [RegionalGroundTexture] = []
     @State private var groundStatus: String?
@@ -75,7 +75,7 @@ struct ContentView: View {
     }
 
     private var groundRequest: GroundRequest? {
-        guard mode != .view3d, showsGroundTextures, !showSettings, !showCredits,
+        guard mode != .view3d, !showSettings, !showCredits,
               let groundViewport else { return nil }
         return GroundRequest(revision: apiRevision, viewport: groundViewport)
     }
@@ -88,8 +88,8 @@ struct ContentView: View {
     }
 
     private var solarRequest: SolarRequest? {
-        guard mode != .view3d, !showsGroundTextures, let slot, let solarWindow else { return nil }
-        return SolarRequest(revision: apiRevision, slot: slot, window: solarWindow)
+        // ベイク済みの地面テクスチャだけを使うので、その場計算の日射レイヤーは出さない
+        return nil
     }
 
     var body: some View {
@@ -102,7 +102,7 @@ struct ContentView: View {
                 .id(apiRevision)
             } else {
                 MapScreen(course: mode == .course ? course : nil,
-                          field: showsGroundTextures ? nil : solarOverlay,
+                          field: nil,
                           groundTextures: showsGroundTextures ? groundTextures : [],
                           catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
@@ -127,27 +127,8 @@ struct ContentView: View {
                 }
             }
         }
-        .overlay(alignment: .bottomLeading) {
-            if mode != .view3d {
-                Button {
-                    showCredits = true
-                } label: {
-                    Text("© OpenStreetMap contributors")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("地図データの出典を開きます")
-                .padding(.leading, 8)
-                .padding(.bottom, 4)
-            }
-        }
         .background(Theme.surface)
         .sheet(isPresented: $showCredits) { CreditsView() }
-        .sheet(isPresented: $showMapData) { mapDataSheet }
         .sheet(isPresented: $showSettings, onDismiss: settingsDismissed) {
             SettingsView(incomingP12: incomingP12)
         }
@@ -250,10 +231,6 @@ struct ContentView: View {
             mapButton("設定", icon: "gearshape") { showSettings = true }
             PanelDivider(inset: 10).padding(.trailing, 10)
             mapButton("出典とクレジット", icon: "info.circle") { showCredits = true }
-            if mode != .view3d {
-                PanelDivider(inset: 10).padding(.trailing, 10)
-                mapButton("地図データ", icon: "square.3.layers.3d") { showMapData = true }
-            }
         }
         .frame(width: Theme.tapSide)
         .floatingPanel()
@@ -362,47 +339,6 @@ struct ContentView: View {
         .foregroundStyle(Theme.ink)
     }
 
-    private var mapDataSheet: some View {
-        NavigationStack {
-            Form {
-                Section("地図の表示") { snapshotControl }
-                if let basemapError {
-                    Text("地図を取得できません（\(basemapError)）").font(.footnote)
-                }
-            }
-            .navigationTitle("地図データ")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showMapData = false } }
-            }
-        }
-    }
-
-    private var snapshotControl: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if Diagnostics.on, !snapshots.isEmpty {
-                Picker("日射データの時刻", selection: $slot) {
-                    ForEach(snapshots, id: \.self) { entry in
-                        Text(RegionalAPI.slotLabel(entry)).tag(Optional(entry))
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityLabel("日射データの時刻")
-            } else if let snapshotError {
-                Text("日射データを取得できません（\(snapshotError)）").font(.caption2)
-            }
-            Toggle("ベイク済み地面テクスチャ", isOn: $showsGroundTextures)
-                .font(.caption)
-                .controlSize(.small)
-            if showsGroundTextures, let groundStatus {
-                Text(groundStatus).font(.caption2)
-            } else if !showsGroundTextures, let solarStatus, Diagnostics.on || solarOverlay == nil {
-                Text(solarStatus).font(.caption2)
-            }
-        }
-        .foregroundStyle(Theme.inkSecondary)
-    }
-
     private func courseSummary(_ course: Course) -> String {
         let distance = course.distanceM.map { Fmt.meters($0) }
         let time = course.durationS.map { String(format: "%.1f分", $0 / 60) }
@@ -474,7 +410,7 @@ struct ContentView: View {
     private func loadGround(_ request: GroundRequest?) async {
         guard !Task.isCancelled else { return }
         guard let request else {
-            if !showsGroundTextures || mode == .view3d || groundViewport == nil {
+            if mode == .view3d || groundViewport == nil {
                 groundStatus = nil
                 groundTextures = []
             }

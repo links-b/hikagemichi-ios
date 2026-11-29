@@ -19,7 +19,11 @@ final class RegionalBasemap: MKTileOverlay {
         source = catalog.flatMap(Source.init)
         self.onError = onError
         super.init(urlTemplate: nil)
-        canReplaceMapContent = true
+        // **Apple の地図を消してはいけない。** true にすると、AWS のタイルが1枚も
+        // 取れなかった時に下に何も無く、画面が真っ白になる（2026-11-29 に実機で発生）。
+        // false にして AWS のタイルを「上に重ねる」形にすれば、取れた所は AWS の絵、
+        // 取れなかった所は Apple の地図がそのまま見える。
+        canReplaceMapContent = false
         tileSize = CGSize(width: Self.canvasSize, height: Self.canvasSize)
         minimumZ = 0
         maximumZ = 22
@@ -32,18 +36,22 @@ final class RegionalBasemap: MKTileOverlay {
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, (any Error)?) -> Void) {
         guard let source, let tile = source.tile(for: path) else {
-            result(Self.blankTile, nil)
+            // 白で塗りつぶさない。何も返さなければ下の Apple の地図が見える。
+            result(nil, nil)
             return
         }
         Task {
             do {
-                let vector = try await store.load(tile.id)
-                let data = Self.render(vector, at: tile, scale: path.contentScaleFactor)
-                result(data, nil)
+                guard let vector = try await store.load(tile.id) else {
+                    // そのタイルに中身が無い。塗りつぶさず Apple の地図を見せる。
+                    result(nil, nil)
+                    return
+                }
+                result(Self.render(vector, at: tile, scale: path.contentScaleFactor), nil)
             } catch {
                 DispatchQueue.main.async { [onError] in onError(error) }
-                // Keep the replacement opaque if an AWS tile is unavailable.
-                result(Self.blankTile, nil)
+                // 取れなかった1枚のために真っ白にしない。下の Apple の地図に任せる。
+                result(nil, nil)
             }
         }
     }
@@ -126,7 +134,6 @@ final class RegionalBasemap: MKTileOverlay {
     private static let drawableLayers = Set(styles.map(\.layer) + [labelLayer])
     private static let background = UIColor(red: 0.95, green: 0.95, blue: 0.93, alpha: 1)
     private static let canvas = CGRect(x: 0, y: 0, width: canvasSize, height: canvasSize)
-    private static let blankTile = image(scale: 1) { _ in }
 
     private static func image(scale: CGFloat, draw: (CGContext) -> Void) -> Data {
         let format = UIGraphicsImageRendererFormat()
@@ -140,8 +147,7 @@ final class RegionalBasemap: MKTileOverlay {
         }
     }
 
-    private static func render(_ vector: MVT?, at crop: TileCrop, scale: CGFloat) -> Data {
-        guard let vector else { return blankTile }
+    private static func render(_ vector: MVT, at crop: TileCrop, scale: CGFloat) -> Data {
         return image(scale: scale) { context in
             context.setLineJoin(.round)
             context.setLineCap(.round)
