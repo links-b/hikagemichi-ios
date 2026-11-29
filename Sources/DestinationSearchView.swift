@@ -5,6 +5,7 @@ import CoreLocation
 struct DestinationSearchView: View {
     let near: CLLocationCoordinate2D?
     var title = "行き先を探す"
+    var onUseCurrent: (() -> Void)?
     var onPick: (PlaceHit) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -29,6 +30,15 @@ struct DestinationSearchView: View {
                         .padding(.horizontal, 20)
                 }
                 List {
+                    if let onUseCurrent {
+                        Button {
+                            onUseCurrent()
+                            dismiss()
+                        } label: {
+                            Label("現在地にする", systemImage: "location.fill")
+                        }
+                        .accessibilityLabel("出発地を現在地にする")
+                    }
                     ForEach(hits) { hit in
                         Button { onPick(hit); dismiss() } label: {
                             VStack(alignment: .leading, spacing: 3) {
@@ -114,13 +124,15 @@ struct DestinationSearchView: View {
 
     private var statusText: String {
         if query.isEmpty {
-            return RegionalAPI.isEnrolled
-                ? "チームAPI（/v1/places/search）で探します"
-                : "クライアント証明書が入っていないので検索できません（設定から取り込めます）"
+            if !RegionalAPI.isEnrolled {
+                return "クライアント証明書が入っていないので検索できません（設定から取り込めます）"
+            }
+            return Diagnostics.on ? "チームAPI（/v1/places/search）で探します" : ""
         }
         if searching { return "さがしています…" }
         if let failure { return failure }
         var t = "\(hits.count)件"
+        guard Diagnostics.on else { return t }
         if !sourceLabel.isEmpty { t += "・" + sourceLabel }
         if let ms = elapsedMs { t += String(format: "・%.1fms", ms) }
         return t

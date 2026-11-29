@@ -30,6 +30,7 @@ struct MapScreen: UIViewRepresentable {
     /// 2点間モードのときの「最短」と「日陰」。コースと同時には出さない。
     var comparison: RouteComparison? = nil
     @Binding var selectedIndex: Int
+    var onSpotSelected: () -> Void = {}
     /// 地図を動かし終わった時に、いま映っている範囲を知らせる（影はこの範囲だけ作る）
     var onVisibleRectChange: (MKMapRect) -> Void = { _ in }
     var onBasemapError: (Error) -> Void = { _ in }
@@ -293,6 +294,7 @@ struct MapScreen: UIViewRepresentable {
             guard let spot = view.annotation as? SpotAnnotation else { return }
             mapView.deselectAnnotation(spot, animated: false)
             parent.selectedIndex = spot.index
+            parent.onSpotSelected()
         }
     }
 }
