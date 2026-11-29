@@ -124,16 +124,25 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 8)
-                    Text(mapCatalog?.attribution?.text ?? CreditsView.mapAttribution)
+                }
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if mode != .view3d {
+                Button {
+                    showCredits = true
+                } label: {
+                    Text("© OpenStreetMap contributors")
                         .font(.caption2)
                         .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(2)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 6)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 4))
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("地図データの出典を開きます")
+                .padding(.leading, 8)
+                .padding(.bottom, 4)
             }
         }
         .background(Theme.surface)
