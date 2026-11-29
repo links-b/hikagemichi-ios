@@ -317,9 +317,10 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 switch mode {
                 case .pair:   pairPanel
-                case .course: explorePanel; timeRow   // 操作が先、時刻はその下
-                case .view3d: timeRow
+                case .course: explorePanel
+                case .view3d: EmptyView()
                 }
+                creditLine
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -342,7 +343,6 @@ struct ContentView: View {
     private var pairPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             headlineBlock
-            timeRow
         }
     }
 
@@ -606,44 +606,14 @@ struct ContentView: View {
         }
     }
 
-    private var timeRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("時刻")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.inkSecondary)
-                Text(timeLabel)
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                Text(sunLabel)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityLabel(sunAltitude <= 3
-                        ? "太陽が低く、影が長すぎます"
-                        : "太陽高度\(Int(sunAltitude.rounded()))度")
-            }
-            Slider(value: $hour, in: 5...19, step: 0.25) { editing in
-                // WAF が 60秒・同一IPあたり約100リクエストで効く。
-                // ドラッグ中は投げず、離した時だけ1回取りに行く。
-                if !editing {
-                    if mode == .pair { requestRoute() } else { scheduleFetch() }
-                }
-            }
-                .tint(Color(white: 0.45))
-                .accessibilityLabel("時刻")
-                .accessibilityValue(timeLabel)
-                .accessibilityHint("動かすと建物の影が動きます。指を離すと最新の実測を取りに行きます")
-            Text("「日陰」は直達日射が少ないこと。雲の影響も含みます。")
-                .font(.caption)
-                .foregroundStyle(Theme.inkSecondary)
-                .accessibilityLabel("この画面の日陰は、直達日射が少ないという意味です。雲の影響も含みます")
-            Text("© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
-                .font(.caption2)
-                .foregroundStyle(Color(white: 0.45))
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
-        }
+    /// 時刻の帯（時刻・太陽高度・スライダー）は本人の指示で**丸ごと外した**。
+    /// 影はいまの時刻で出す。運営の必須要件であるクレジットだけ残す。
+    private var creditLine: some View {
+        Text("© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
+            .font(.caption2)
+            .foregroundStyle(Color(white: 0.45))
+            .lineLimit(2)
+            .minimumScaleFactor(0.85)
     }
 
     private var timeLabel: String {
