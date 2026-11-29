@@ -178,6 +178,11 @@ struct ContentView: View {
         .onChange(of: location.coordinate != nil) { _, available in
             if available { startExploreIfReady() }
         }
+        .onChange(of: start?.id) { _, _ in
+            guard mode == .course else { return }
+            clearExplore()
+            startExploreIfReady()
+        }
     }
 
     private var topBar: some View {
@@ -194,14 +199,12 @@ struct ContentView: View {
                     }
                     .floatingPanel()
                 case .course:
-                    HStack(spacing: 10) {
-                        Image(systemName: "location").foregroundStyle(Theme.routeBlue).frame(width: 20)
-                        Text("現在地から").foregroundStyle(Theme.ink)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: Theme.tapSide)
-                    .floatingPanel()
+                    // **ここも押せるようにする。** ただの札にしていたので、散歩のときは
+                    // 検索が1つも出てこなかった（2026-11-29 本人「検索されない」）。
+                    // 周回の出発地を選べる＝行きたい場所から歩き出せる。
+                    locationRow(start?.name ?? "現在地から",
+                                icon: "location", label: "出発地を選ぶ（押すと検索できます）", target: .start)
+                        .floatingPanel()
                 case .view3d:
                     Spacer(minLength: 0)
                 }
@@ -602,12 +605,12 @@ struct ContentView: View {
 
     private func startExploreIfReady() {
         guard mode == .course, course == nil, !exploreLoading, exploreError == nil, !exploreCancelled,
-              location.coordinate != nil else { return }
+              origin != nil else { return }
         requestExplore(distanceM: 1500)
     }
 
     private func requestExplore(distanceM: Int) {
-        guard let origin = location.coordinate else { return }
+        guard let origin = self.origin else { return }
         clearExplore()
         exploreDistanceM = distanceM
         let mode: RegionalAPI.ExploreMode = .loop
@@ -620,11 +623,34 @@ struct ContentView: View {
                     exploreJobStatus = nil
                 }
             }
+            // **1回で諦めない。** AWS の周回探索は距離と乱数しだいで 422 を返す
+            // （2026-11-29 実測: 同じ地点で 1000m と 2000m は通るのに 1500m だけ
+            //  route_search_limit で落ちる）。本人からすれば「散歩を押しただけ」なので、
+            //  距離を少しずらして何度か試してから失敗と言う。
+            let attempts: [Int] = [distanceM,
+                                   max(900, distanceM - 250),
+                                   min(5000, distanceM + 400),
+                                   max(900, distanceM - 500)]
+            var lastError: Error?
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: distanceM, mode: mode) { status in
-                    if !Task.isCancelled { exploreJobStatus = status }
+                var got: RegionalAPI.WalkingRoute?
+                for (i, d) in attempts.enumerated() {
+                    try Task.checkCancellation()
+                    do {
+                        got = try await RegionalAPI.explore(from: origin, distanceM: d, mode: mode,
+                                                            seed: UInt32.random(in: 1...UInt32.max)) { status in
+                            if !Task.isCancelled { exploreJobStatus = status }
+                        }
+                        break
+                    } catch {
+                        lastError = error
+                        let code = (error as? RegionalAPI.Failure)?.code
+                        guard code == "route_search_limit" || code == "walking_route_not_found",
+                              i < attempts.count - 1 else { throw error }
+                    }
                 }
                 try Task.checkCancellation()
+                guard let route = got else { throw lastError ?? RegionalAPI.Failure.unsupported("経路が見つかりません") }
                 course = try Course(route: route, mode: mode)
             } catch {
                 if !Task.isCancelled {
