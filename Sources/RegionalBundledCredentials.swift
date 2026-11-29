@@ -20,6 +20,9 @@ import Security
 /// チーム内のデモ用の識別情報なので許容する。一般配布する時は必ず作り直す。
 enum RegionalBundledCredentials {
 
+    /// 同梱の取り込みが失敗した理由（設定画面に出す）。成功していれば nil。
+    nonisolated(unsafe) private(set) static var lastError: String?
+
     /// 同梱の `.p12` のパスフレーズ。鍵と一緒に入っているので秘密ではない。
     ///
     /// 罠（2026-11-29）: ここを変えても `.p12` を作り直さないと意味が無い。
@@ -70,7 +73,12 @@ enum RegionalBundledCredentials {
             _ = try RegionalEnrollment.importP12(data: data, passphrase: passphrase)
             Perf.log("同梱のクライアント証明書を入れました")
         } catch {
+            // 黙って失敗させない。ここで落ちると全 API が不通になり、画面上は
+            // ただの通信エラーに見える。release 側（tf.py の verify_p12）でも
+            // パスフレーズで開けるかを確かめているが、二重に出しておく。
+            lastError = error.localizedDescription
             Perf.log("同梱のクライアント証明書を入れられません: \(error.localizedDescription)")
+            assertionFailure("同梱の .p12 が開けない: \(error.localizedDescription)")
         }
     }
 
