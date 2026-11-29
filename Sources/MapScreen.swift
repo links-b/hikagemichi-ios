@@ -26,6 +26,7 @@ final class SpotAnnotation: NSObject, MKAnnotation {
 struct MapScreen: UIViewRepresentable {
     let course: Course?
     let field: RegionalSolarOverlay?
+    var groundTextures: [RegionalGroundTexture] = []
     let catalog: RegionalAPI.OSMCatalog?
     /// 2点間モードのときの「最短」と「日陰」。コースと同時には出さない。
     var comparison: RouteComparison? = nil
@@ -71,6 +72,16 @@ struct MapScreen: UIViewRepresentable {
             if let old = c.solarOverlay { map.removeOverlay(old) }
             if let field { map.insertOverlay(field, at: 1, level: .aboveLabels) }
             c.solarOverlay = field
+        }
+
+        let newGroundTextures = Set(groundTextures.map(\.key))
+        for (key, old) in c.groundTextures where !newGroundTextures.contains(key) {
+            map.removeOverlay(old)
+            c.groundTextures.removeValue(forKey: key)
+        }
+        for tile in groundTextures where c.groundTextures[tile.key] == nil {
+            map.insertOverlay(tile, at: 1, level: .aboveLabels)
+            c.groundTextures[tile.key] = tile
         }
 
         let pairSig = comparison?.id
@@ -185,6 +196,7 @@ struct MapScreen: UIViewRepresentable {
         var zoomedCourseID: UUID?
         var selected: Int = -1
         var solarOverlay: RegionalSolarOverlay?
+        var groundTextures: [RegionalGroundTexture.Key: RegionalGroundTexture] = [:]
         var pairSignature: UUID?
         var zoomedPairID: UUID?
         init(_ parent: MapScreen) { self.parent = parent }
@@ -231,6 +243,9 @@ struct MapScreen: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let tiles = overlay as? RegionalBasemap {
                 return MKTileOverlayRenderer(tileOverlay: tiles)
+            }
+            if let tile = overlay as? RegionalGroundTexture {
+                return RegionalGroundTextureRenderer(overlay: tile)
             }
             if let solar = overlay as? RegionalSolarOverlay {
                 return RegionalSolarRenderer(overlay: solar)

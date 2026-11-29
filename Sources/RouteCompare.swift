@@ -48,8 +48,8 @@ enum RouteCompare {
     static func compare(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
                         slot: String) async throws -> RouteComparison {
         // 最短は `profile=walking`。**slot を付けると 400 invalid_walking_profile**
-        async let shortestTask = RegionalAPI.walkingRoute(from: from, to: to, profile: .walking, slot: nil)
-        async let shadeTask = RegionalAPI.walkingRoute(from: from, to: to, profile: .shade, slot: slot)
+        async let shortestTask = requestedRoute(from: from, to: to, profile: .walking, slot: nil)
+        async let shadeTask = requestedRoute(from: from, to: to, profile: .shade, slot: slot)
         let shortestRoute = try await shortestTask
         let shadeRoute = try await shadeTask
 
@@ -101,6 +101,21 @@ enum RouteCompare {
                                shortest: shortestLeg, shade: shadeLeg, environment: env,
                                note: notes.isEmpty ? nil : notes.joined(separator: "・"),
                                from: from, to: to)
+    }
+
+    private static func requestedRoute(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
+                                       profile: RegionalAPI.WalkingProfile,
+                                       slot: String?) async throws -> RegionalAPI.WalkingRoute {
+        // The API refills two credits per second. Each profile waits independently, so
+        // a completed shortest route is kept while the environmental profile waits.
+        for seconds in [8, 40] {
+            do {
+                return try await RegionalAPI.walkingRoute(from: from, to: to, profile: profile, slot: slot)
+            } catch RegionalAPI.Failure.http(429, "request_budget_exhausted") {
+                try await Task.sleep(for: .seconds(seconds))
+            }
+        }
+        return try await RegionalAPI.walkingRoute(from: from, to: to, profile: profile, slot: slot)
     }
 
     /// 返ってきた数字だけで1行を組む。**無い数字は作らない**（割合が nil なら率を言わない）。

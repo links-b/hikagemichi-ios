@@ -29,7 +29,7 @@ final class DemoFlowUITests: XCTestCase {
 
         try selectPlace("麻布台ヒルズ", using: app.buttons["出発地を選ぶ"], in: app)
         try selectPlace("六本木ヒルズ", using: destination, in: app)
-        XCTAssertTrue(text(in: app, startingWith: "最短ルートは").waitForExistence(timeout: 35), app.debugDescription)
+        XCTAssertTrue(text(in: app, startingWith: "最短ルートは").waitForExistence(timeout: 70), app.debugDescription)
         XCTAssertTrue(text(in: app, startingWith: "日陰ルートは").exists)
         XCTAssertTrue(text(in: app, startingWith: "この経路の出どころはチームAPI").exists)
         shoot("regional-route")
@@ -65,6 +65,27 @@ final class DemoFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "elb.amazonaws.com")).firstMatch.exists)
         app.buttons["閉じる"].tap()
+    }
+
+    func testLoadsTheVisibleGroundTextureTiles() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let status = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "地面テクスチャ ", "タイル")).firstMatch
+        if !status.waitForExistence(timeout: 18) {
+            let missingIdentity = app.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS %@", "クライアント証明書が端末に入っていません")).firstMatch
+            if missingIdentity.exists { throw XCTSkip("実通信の検証にはクライアント証明書が必要です") }
+            XCTFail("地面テクスチャの取得が始まりませんでした")
+            return
+        }
+        let allVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard status.exists else { return false }
+            let quantities = status.label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
+            return quantities.count == 2 && quantities[0] == quantities[1] && quantities[0] > 1
+        }, object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [allVisible], timeout: 75), .completed, status.label)
+        shoot("visible-ground-textures")
     }
 
     func testCredits() {
