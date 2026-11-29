@@ -67,7 +67,6 @@ struct ContentView: View {
             if mode == .view3d {
                 // 建物を高さぶん立ち上げて、本物の太陽の向きで影を落とす画面
                 Scene3DView(route: Scene3DRoute.from(course: course, route: comparison))
-                    .ignoresSafeArea()
             } else {
             MapScreen(course: mode == .course ? course : nil, field: shadowModel.field,
                       spots: mode == .course ? (course?.spots ?? []) : [],
@@ -83,7 +82,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
-                bottomPanel
+                if mode != .view3d { bottomPanel }
             }
         }
         .background(Theme.surface)
@@ -560,7 +559,7 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(Theme.inkSecondary)
                 .accessibilityLabel("この画面の日陰は、直達日射が少ないという意味です。雲の影響も含みます")
-            Text("© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント")
+            Text(CreditsView.mapAttribution)
                 .font(.caption2)
                 .foregroundStyle(Color(white: 0.45))
                 .lineLimit(2)

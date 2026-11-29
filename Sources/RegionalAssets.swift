@@ -2,10 +2,6 @@ import Foundation
 import CoreLocation
 
 /// 本番 API の残りのエンドポイント（建物メッシュ・焼いた光・OSM ベクタタイル・テレメトリ）。
-///
-/// このアプリの画面は MapKit ＋ 同梱 PLATEAU バイナリで描くので、ここは
-/// 「api.md の全ルートに型で触れる」ための層。GLB / MVT / KTX2 の**中身は解釈しない**
-/// （レンダラを足していないので、バイト列と出どころだけ返す）。
 extension RegionalAPI {
 
     /// bbox は **west,south,east,north**（経度が先）。
@@ -97,8 +93,7 @@ extension RegionalAPI {
         let attribution: String?
         let source_lod: String?
         let mesh_format: String?
-        /// 実物は `["east","up","south"]` の**配列**
-        let axis_order: LooseValue?
+        let axis_order: [String]?
         let unit: String?
         let vertical_reference: String?
         let world_crs: String?
@@ -117,22 +112,10 @@ extension RegionalAPI {
 
     enum MeshLOD: String { case overview, full }
 
-    /// GLB（glTF 2.0 バイナリ）。HTTP の `Content-Encoding: gzip` は URLSession が外すので、
-    /// ここに来る時点の先頭4バイトは ASCII `glTF`。そこを確かめてから返す
-    /// （gzip のまま渡してレンダラ側で「壊れている」と言われるのを防ぐ）。
     static func plateauMesh(tile: String, lod: MeshLOD = .overview) async throws -> Data {
         let items = [URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "lod", value: lod.rawValue)]
-        guard let u = url(path: "/v1/plateau/mesh", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u)
-        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        guard ct.contains("gltf") || ct.contains("octet-stream") else {
-            throw Failure.malformed("Content-Type が \(ct.isEmpty ? "不明" : ct)")
-        }
-        guard data.count >= 4, Array(data.prefix(4)) == Array("glTF".utf8) else {
-            throw Failure.malformed("GLB の先頭が glTF ではありません（gzip のままの可能性）")
-        }
-        return data
+        return try await usdzMesh(path: "/v1/plateau/mesh", items: items)
     }
 
     /// 建物の2D輪郭（GeoJSON）。位置は **経度,緯度**。
@@ -173,6 +156,10 @@ extension RegionalAPI {
             let height: Int?
             let compression: String?
             let mip_levels: Int?
+
+            var revision: String? {
+                URLComponents(string: path ?? "")?.queryItems?.first { $0.name == "revision" }?.value
+            }
         }
         struct MeshEntry: Decodable {
             let path: String?
@@ -216,9 +203,11 @@ extension RegionalAPI {
         let slot: String?
         let time_utc: String?
         let model: String?
+        let mesh_format: String?
         /// 実物は `{"output_space":"sRGB","tone_mapping":"reinhard",…}` の**オブジェクト**
         let color: LooseValue?
         let texcoord: LooseValue?
+        let texcoord_origin: String?
         let texture_origin: LooseValue?
         let material: LooseValue?
         let tiles: [Tile]
@@ -232,15 +221,29 @@ extension RegionalAPI {
 
     enum LightingSurface: String { case building, ground }
 
-    /// 焼いたメッシュ（GLB）。`atlas` は目録の値をそのまま渡す（省くと 400）。
+    /// `atlas` はメッシュとテクスチャが共有する目録の版。
     static func lightingMesh(tile: String, surface: LightingSurface, atlas: String) async throws -> Data {
         let items = [URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "surface", value: surface.rawValue),
                      URLQueryItem(name: "atlas", value: atlas)]
-        guard let u = url(path: "/v1/lighting/mesh", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, _) = try await getRaw(u)
-        guard data.count >= 4, Array(data.prefix(4)) == Array("glTF".utf8) else {
-            throw Failure.malformed("GLB の先頭が glTF ではありません")
+        return try await usdzMesh(path: "/v1/lighting/mesh", items: items, atlas: atlas)
+    }
+
+    private static func usdzMesh(path: String, items: [URLQueryItem], atlas: String? = nil) async throws -> Data {
+        let query = items + [URLQueryItem(name: "format", value: "usdz")]
+        guard let url = url(path: path, items: query) else { throw Failure.unsupported("URL が長すぎます") }
+        let (data, http) = try await getRaw(url, timeout: slowTimeout)
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?
+            .components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+        guard http.statusCode == 200, contentType == "model/vnd.usdz+zip" else {
+            throw Failure.malformed("USDZ の応答が不正です（HTTP \(http.statusCode)、\(contentType ?? "Content-Type 不明")）")
+        }
+        // URLSession は HTTP gzip を展開する。本文は USDZ の ZIP ローカルヘッダから始まる。
+        guard data.starts(with: [0x50, 0x4B, 0x03, 0x04]) else {
+            throw Failure.malformed("USDZ の ZIP ヘッダがありません")
+        }
+        if let atlas, http.value(forHTTPHeaderField: "X-Lighting-Atlas") != atlas {
+            throw Failure.malformed("照明メッシュの atlas が目録と一致しません")
         }
         return data
     }
@@ -255,7 +258,7 @@ extension RegionalAPI {
         let format: LightingFormat
     }
 
-    /// 焼いたテクスチャ。`revision` を付けると1年キャッシュできる（付けないと5分）。
+    /// 焼いたテクスチャ。版が指定されていれば、カタログが示す画像を取得する。
     static func lightingTexture(slot: String, tile: String, surface: LightingSurface,
                                 format: LightingFormat = .ktx2,
                                 revision: String? = nil) async throws -> LightingTexture {
@@ -265,10 +268,12 @@ extension RegionalAPI {
                      URLQueryItem(name: "format", value: format.rawValue)]
         if let revision { items.append(URLQueryItem(name: "revision", value: revision)) }
         guard let u = url(path: "/v1/lighting/texture", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u)
-        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        let wanted = (format == .ktx2) ? "ktx2" : "png"
-        guard ct.contains(wanted) else { throw Failure.malformed("Content-Type が \(ct.isEmpty ? "不明" : ct)") }
+        let (data, http) = try await getRaw(u, timeout: slowTimeout)
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?
+            .components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+        guard http.statusCode == 200, contentType == "image/\(format.rawValue)", !data.isEmpty else {
+            throw Failure.malformed("照明テクスチャの応答が不正です（HTTP \(http.statusCode)、\(contentType ?? "Content-Type 不明")）")
+        }
         return LightingTexture(bytes: data,
                                atlas: http.value(forHTTPHeaderField: "X-Lighting-Atlas"),
                                etag: http.value(forHTTPHeaderField: "ETag"),
@@ -454,7 +459,7 @@ extension RegionalAPI {
         var slot: String? = nil
         var tile: String? = nil
         var lightingSlot: String? = nil
-        var atlas: String? = nil
+        var lightingTile: LightingCatalog.Tile? = nil
 
         await ok("/v1/grid") { let g = try await grid(); return "cell \(g.cell_m ?? 0)m shape \(g.raster_shape ?? [])" }
         await ok("/v1/snapshots") { let s = try await snapshots(); slot = s.latest; return "\(s.slots_utc.count)本 最新 \(s.latest ?? "-")" }
@@ -505,7 +510,7 @@ extension RegionalAPI {
         await ok("/v1/plateau/mesh") {
             guard let tile else { return "タイルが無いので省略" }
             let d = try await plateauMesh(tile: tile, lod: .overview)
-            return "GLB \(d.count) バイト"
+            return "USDZ \(d.count) バイト"
         }
         await ok("/v1/plateau/buildings") {
             guard let tile else { return "タイルが無いので省略" }
@@ -520,18 +525,18 @@ extension RegionalAPI {
             guard let lightingSlot else { return "スロットが無いので省略" }
             let c = try await lightingTiles(slot: lightingSlot,
                                             bbox: BBox(west: 139.735, south: 35.655, east: 139.75, north: 35.67))
-            atlas = c.tiles.first?.atlas
+            lightingTile = c.tiles.first
             return "\(c.tiles.count)枚 方式 \(c.tiles.first?.method ?? "-") 天気 \(c.tiles.first?.weather?.source ?? "-")"
         }
         await ok("/v1/lighting/mesh") {
-            guard let lightingSlot, let atlas,
-                  let t = try? await lightingTiles(slot: lightingSlot).tiles.first?.tile else { return "省略" }
-            let d = try await lightingMesh(tile: t, surface: .ground, atlas: atlas)
-            return "GLB \(d.count) バイト"
+            guard let lightingTile, let atlas = lightingTile.atlas,
+                  lightingTile.surfaces?.ground?.mesh != nil else { return "省略" }
+            let d = try await lightingMesh(tile: lightingTile.tile, surface: .ground, atlas: atlas)
+            return "USDZ \(d.count) バイト"
         }
         await ok("/v1/lighting/texture") {
-            guard let lightingSlot, let t = try? await lightingTiles(slot: lightingSlot).tiles.first?.tile else { return "省略" }
-            let tex = try await lightingTexture(slot: lightingSlot, tile: t, surface: .ground, format: .png)
+            guard let lightingSlot, let lightingTile else { return "省略" }
+            let tex = try await lightingTexture(slot: lightingSlot, tile: lightingTile.tile, surface: .ground, format: .png)
             return "\(tex.format.rawValue) \(tex.bytes.count) バイト atlas \(tex.atlas?.prefix(8) ?? "-")"
         }
         await ok("/v1/osm/tiles") {

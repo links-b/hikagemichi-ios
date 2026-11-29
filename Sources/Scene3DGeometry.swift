@@ -3,31 +3,39 @@ import SceneKit
 import CoreLocation
 import MapKit
 
-/// 緯度経度 ↔ ローカルのメートル平面。
-///
-/// 軸はチームの本番 API が出す GLB と同じ **+X 東・+Y 上・+Z 南**
-/// （`ec2-backend/docs/api.md` の「Building meshes」節）。
-/// 同じ向きで持っておけば、GLB が来た日にそのまま同じシーンへ置ける。
+/// Regional API の tokyo-local-mercator-v1 をシーン中心に平行移動する。
+/// 同梱建物、USDZ タイル、歩行ルートの軸は +X 東・+Y 上・+Z 南。
 struct Scene3DFrame {
-    let lat0: Double
-    let lon0: Double
-    let mPerLat = 111_320.0
-    let mPerLon: Double
+    static let worldOrigin = [139.76713, 35.68124]  // [lon, lat]
+    private static let radians = Double.pi / 180
+    private static let radius = 6_378_137 * cos(worldOrigin[1] * radians)
+    private static let originY = mercatorY(worldOrigin[1])
+    private let centerEast: Double
+    private let centerSouth: Double
 
     init(center: CLLocationCoordinate2D) {
-        lat0 = center.latitude
-        lon0 = center.longitude
-        mPerLon = 111_320.0 * cos(center.latitude * .pi / 180)
+        (centerEast, centerSouth) = Self.project(lat: center.latitude, lon: center.longitude)
     }
 
     /// 度 → メートル（x=東, z=南）
-    @inline(__always)
     func xz(lat: Double, lon: Double) -> (Float, Float) {
-        (Float((lon - lon0) * mPerLon), Float((lat0 - lat) * mPerLat))
+        let (east, south) = Self.project(lat: lat, lon: lon)
+        return (Float(east - centerEast), Float(south - centerSouth))
     }
 
-    @inline(__always)
     func xz(_ c: CLLocationCoordinate2D) -> (Float, Float) { xz(lat: c.latitude, lon: c.longitude) }
+
+    func placement(east: Double, south: Double) -> SCNVector3 {
+        SCNVector3(Float(east - centerEast), 0, Float(south - centerSouth))
+    }
+
+    private static func project(lat: Double, lon: Double) -> (east: Double, south: Double) {
+        (radius * radians * (lon - worldOrigin[0]), radius * (originY - mercatorY(lat)))
+    }
+
+    private static func mercatorY(_ latitude: Double) -> Double {
+        asinh(tan(latitude * radians))
+    }
 }
 
 /// PLATEAU のフットプリント（多角形）を高さぶん押し出して、3D の建物にする。
