@@ -324,20 +324,25 @@ private final class Scene3DCoordinator {
 
         var pending: [Scene3DTile] = []
         var seen: Set<String> = []
+        var ready: Set<String> = []
         let focus = frame.coordinate(x: viewport.focusX, z: viewport.focusZ)
         for tile in tiles.sorted(by: { $0.distance(to: focus) < $1.distance(to: focus) }) {
             guard seen.insert(tile.id).inserted else { continue }
-            if let key = tile.cacheKey, loadedTiles[tile.id]?.tile.cacheKey == key { continue }
-            removeTile(tile.id)
+            if let key = tile.cacheKey, loadedTiles[tile.id]?.tile.cacheKey == key {
+                ready.insert(tile.id)
+                continue
+            }
+            // Keep an already rendered tile visible while its replacement downloads.
             if let key = tile.cacheKey, let node = detachedTiles.object(forKey: key as NSString) {
                 detachedTiles.removeObject(forKey: key as NSString)
                 attachTile(tile, node: node)
+                ready.insert(tile.id)
             } else {
                 pending.append(tile)
             }
         }
         let total = wanted.count
-        status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+        status.summary = "\(title)・\(ready.count)/\(total)タイル"
 
         var firstError: Error?
         try await withThrowingTaskGroup(of: TileResult.self) { group in
@@ -350,6 +355,7 @@ private final class Scene3DCoordinator {
                     let node = try item.result.get().makeNode(frame: frame)
                     try Task.checkCancellation()
                     attachTile(item.tile, node: node)
+                    ready.insert(item.tile.id)
                 } catch {
                     try Task.checkCancellation()
                     if firstError == nil {
@@ -357,11 +363,11 @@ private final class Scene3DCoordinator {
                         status.issue = Self.description(error)
                     }
                 }
-                status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+                status.summary = "\(title)・\(ready.count)/\(total)タイル"
             }
         }
-        if loadedTiles.isEmpty, let firstError { throw firstError }
-        status.canRetry = loadedTiles.count < total
+        if ready.isEmpty, let firstError { throw firstError }
+        status.canRetry = ready.count < total
     }
 
     private func enqueue(_ tile: Scene3DTile, revision: UUID,
@@ -377,6 +383,7 @@ private final class Scene3DCoordinator {
     }
 
     private func attachTile(_ tile: Scene3DTile, node: SCNNode) {
+        removeTile(tile.id)
         assets.addChildNode(node)
         loadedTiles[tile.id] = LoadedTile(tile: tile, node: node)
     }
