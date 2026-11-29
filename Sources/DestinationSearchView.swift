@@ -8,6 +8,10 @@ import CoreLocation
 struct DestinationSearchView: View {
     /// 近い順の基準（現在地）
     let near: CLLocationCoordinate2D
+    /// 出発地を選ぶために開かれたか（行き先と同じ検索を使い回す）
+    var isOrigin: Bool = false
+    /// 出発地を現在地に戻す（出発地のときだけ出す）
+    var onUseCurrent: (() -> Void)? = nil
     var onPick: (PlaceHit) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -27,6 +31,22 @@ struct DestinationSearchView: View {
                 searchField
                 statusLine
                 List {
+                    if isOrigin {
+                        Button {
+                            onUseCurrent?()
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "location.fill").foregroundStyle(Theme.routeBlue)
+                                Text("現在地にする")
+                                    .font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("出発地を現在地にする")
+                    }
                     ForEach(hits) { hit in
                         Button { onPick(hit); dismiss() } label: {
                             VStack(alignment: .leading, spacing: 3) {
@@ -41,7 +61,7 @@ struct DestinationSearchView: View {
                             .contentShape(Rectangle())
                         }
                         .accessibilityLabel("\(hit.name)。\(hit.detailLine)")
-                        .accessibilityHint("ここまでの最短ルートと日陰ルートを比べます")
+                        .accessibilityHint(isOrigin ? "ここを出発地にします" : "ここまでの最短ルートと日陰ルートを比べます")
                     }
                     if let failure, !searching {
                         Text(failure)
@@ -57,7 +77,7 @@ struct DestinationSearchView: View {
                 }
                 .listStyle(.plain)
             }
-            .navigationTitle("行き先を探す")
+            .navigationTitle(isOrigin ? "出発地を探す" : "行き先を探す")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -81,7 +101,7 @@ struct DestinationSearchView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .accessibilityLabel("行き先の名前")
+                .accessibilityLabel(isOrigin ? "出発地の名前" : "行き先の名前")
                 .onChange(of: query) { _, _ in schedule() }
             if !query.isEmpty {
                 Button { query = ""; hits = [] } label: {
@@ -113,13 +133,15 @@ struct DestinationSearchView: View {
 
     private var statusText: String {
         if query.isEmpty {
-            return RegionalAPI.isEnrolled
-                ? "チームAPI（/v1/places/search）で探します"
-                : "クライアント証明書が入っていないので検索できません（設定から取り込めます）"
+            if !RegionalAPI.isEnrolled {
+                return "クライアント証明書が入っていないので検索できません（設定から取り込めます）"
+            }
+            return Diagnostics.on ? "チームAPI（/v1/places/search）で探します" : ""
         }
         if searching { return "さがしています…" }
         if let failure { return failure }
         var t = "\(hits.count)件"
+        guard Diagnostics.on else { return t }
         if !sourceLabel.isEmpty { t += "・" + sourceLabel }
         if let ms = elapsedMs { t += String(format: "・%.1fms", ms) }
         return t

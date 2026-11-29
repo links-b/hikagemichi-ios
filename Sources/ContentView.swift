@@ -25,6 +25,10 @@ struct ContentView: View {
     @State private var routeError: String? = nil
     @State private var routeLoading = false
     @State private var destination: PlaceHit? = nil
+    /// 出発地を現在地から変えた時だけ入る（既定は現在地）
+    @State private var originOverride: PlaceHit? = nil
+    /// 検索シートがどちらの欄から開かれたか
+    @State private var searchTarget: SearchTarget = .destination
     @State private var routeTask: Task<Void, Never>? = nil
     @State private var showSearch = false
     @State private var showSettings = false
@@ -43,11 +47,22 @@ struct ContentView: View {
         var label: String {
             switch self {
             case .pair:   return "2点間"
-            case .course: return "散歩コース"
+            case .course: return "散歩"
             case .view3d: return "3D"
             }
         }
+        /// 読み上げはアイコンだけだと伝わらないので、何の画面かを言う
+        var a11yLabel: String {
+            switch self {
+            case .pair:   return "2点間のルート"
+            case .course: return "散歩コース"
+            case .view3d: return "3D表示"
+            }
+        }
     }
+
+    /// 検索シートの行き先。出発地も同じ検索で選ぶ
+    enum SearchTarget { case origin, destination }
 
     /// どこのデータで描いているか。1=チームの本番API、2=端末の中だけ
     enum DataTier: String {
@@ -83,6 +98,10 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 topBar
                 Spacer(minLength: 0)
+                ModeRail(mode: $mode)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 bottomPanel
             }
         }
@@ -90,8 +109,13 @@ struct ContentView: View {
         .sheet(isPresented: $showCredits) { CreditsView() }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showSearch) {
-            DestinationSearchView(near: origin) { hit in
-                destination = hit
+            DestinationSearchView(near: origin,
+                                  isOrigin: searchTarget == .origin,
+                                  onUseCurrent: { originOverride = nil }) { hit in
+                switch searchTarget {
+                case .destination: destination = hit
+                case .origin:      originOverride = hit
+                }
             }
         }
         .task {
@@ -101,6 +125,15 @@ struct ContentView: View {
             // デモ・スクリーンショット用: 起動直後にコースを1本選んだ状態にする
             if ProcessInfo.processInfo.arguments.contains("-autocourse") { pickCourse() }
             if ProcessInfo.processInfo.arguments.contains("-benchslider") { benchSlider() }
+            // スクリーンショット用: 起動時の画面を指定する（-mode course / -mode 3d）
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-mode"), i + 1 < args.count {
+                switch args[i + 1] {
+                case "course": mode = .course
+                case "3d":     mode = .view3d
+                default:       break
+                }
+            }
             let audit = repo.auditPhotos()
             Perf.log("同梱の写真 \(audit.found)/\(audit.found + audit.missing.count) 枚"
                      + (audit.missing.isEmpty ? "（そろっています）" : "・足りない: \(audit.missing)"))
@@ -108,11 +141,11 @@ struct ContentView: View {
             if ProcessInfo.processInfo.arguments.contains("-probeapi") {
                 Task { await RegionalAPI.probeAll() }
             }
-            if destination == nil { destination = defaultDestination }
             requestRoute()
             await refreshData()
         }
         .onChange(of: destination?.id) { _, _ in requestRoute() }
+        .onChange(of: originOverride?.id) { _, _ in requestRoute() }
         .onChange(of: location.isReal) { _, _ in requestRoute() }
         .onChange(of: mode) { _, _ in if mode == .pair { requestRoute() } }
         .onChange(of: hour) { _, _ in
@@ -131,16 +164,112 @@ struct ContentView: View {
 
     private var topBar: some View {
         VStack(spacing: 8) {
-            Picker("表示", selection: $mode) {
-                ForEach(Mode.allCases) { m in Text(m.label).tag(m) }
+            HStack(alignment: .top, spacing: 10) {
+                locationCard
+                utilityButtons
             }
-            .pickerStyle(.segmented)
-            .background(Theme.surface.opacity(0.96), in: RoundedRectangle(cornerRadius: 9))
-            .accessibilityLabel("表示の切り替え")
             courseBadgeRow
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
+    }
+
+    /// 画面のいちばん上。**モードで中身が変わる**。
+    /// 2点間＝出発（既定は現在地・タップで変えられる）＋行き先の検索。
+    /// 散歩＝現在地の1行だけ（出発は現在地で固定）。3D＝出さない。
+    @ViewBuilder
+    private var locationCard: some View {
+        switch mode {
+        case .pair:
+            VStack(spacing: 0) {
+                fieldRow(icon: "smallcircle.filled.circle",
+                         text: originName,
+                         placeholder: false,
+                         a11y: "出発地。いまは\(originName)",
+                         hint: "タップすると出発地を変えられます") {
+                    searchTarget = .origin
+                    showSearch = true
+                }
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 38)
+                fieldRow(icon: "magnifyingglass",
+                         text: destination?.name ?? "行き先を検索",
+                         placeholder: destination == nil,
+                         a11y: destination == nil ? "行き先を検索" : "行き先。いまは\(destination!.name)",
+                         hint: "施設や店の名前で行き先を探します") {
+                    searchTarget = .destination
+                    showSearch = true
+                }
+            }
+            .background(Theme.surface.opacity(0.98))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+        case .course:
+            HStack(spacing: 10) {
+                Image(systemName: "smallcircle.filled.circle")
+                    .font(.body).foregroundStyle(Theme.routeBlue).frame(width: 22)
+                Text("現在地から")
+                    .font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 48)
+            .background(Theme.surface.opacity(0.98))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("散歩は現在地から作ります")
+        case .view3d:
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var originName: String { originOverride?.name ?? "現在地" }
+
+    private func fieldRow(icon: String, text: String, placeholder: Bool,
+                          a11y: String, hint: String,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.body)
+                    .foregroundStyle(placeholder ? Theme.inkSecondary : Theme.routeBlue)
+                    .frame(width: 22)
+                Text(text)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(placeholder ? Theme.inkSecondary : Theme.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote).foregroundStyle(Theme.inkSecondary)
+            }
+            .padding(.horizontal, 12).frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(a11y)
+        .accessibilityHint(hint)
+    }
+
+    private var utilityButtons: some View {
+        VStack(spacing: 8) {
+            Button { showSettings = true } label: { utilityIcon("gearshape") }
+                .accessibilityLabel("設定")
+            Button { showCredits = true } label: { utilityIcon("info.circle") }
+                .accessibilityLabel("出典とクレジット")
+        }
+    }
+
+    private func utilityIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.title3)
+            .foregroundStyle(Theme.ink)
+            .frame(width: 44, height: 44)
+            .background(Theme.surface.opacity(0.96))
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
     }
 
     private var courseBadgeRow: some View {
@@ -166,26 +295,6 @@ struct ContentView: View {
                     + (isLive ? "最新のデータです。" : "端末に入っているデータです。"))
             }
             Spacer(minLength: 0)
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape")
-                    .font(.title3)
-                    .foregroundStyle(Theme.ink)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.surface.opacity(0.96))
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-            }
-            .accessibilityLabel("設定")
-            Button { showCredits = true } label: {
-                Image(systemName: "info.circle")
-                    .font(.title3)
-                    .foregroundStyle(Theme.ink)
-                    .frame(width: 44, height: 44)
-                    .background(Theme.surface.opacity(0.96))
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
-            }
-            .accessibilityLabel("出典とクレジット")
         }
     }
 
@@ -227,48 +336,14 @@ struct ContentView: View {
 
     // MARK: - 2点間（最短 vs 日陰）
 
-    /// 最初に出す行き先。会場（麻布台ヒルズ）から谷を越えて坂を下る六本木ヒルズが、
-    /// 最短と日陰でいちばん差が出る（発表で見せるのはここ）。
-    /// 同梱コースのスポットから引く（検索の索引を起動直後に読まないため）。
-    private var defaultDestination: PlaceHit? {
-        for c in repo.courses {
-            for sp in c.spots where sp.name.contains("六本木ヒルズ") && !sp.name.contains("けやき") {
-                return PlaceHit(name: sp.name, kind: "", facility: nil,
-                                coordinate: sp.coordinate, distanceM: nil, origin: .bundled)
-            }
-        }
-        if let sp = repo.courses.first?.spots.last {
-            return PlaceHit(name: sp.name, kind: "", facility: nil,
-                            coordinate: sp.coordinate, distanceM: nil, origin: .bundled)
-        }
-        return nil
-    }
-
+    /// 出発地。既定は現在地。上の欄で選び直した時だけそちらを使う。
     private var origin: CLLocationCoordinate2D {
-        location.isReal ? location.coordinate : LocationProvider.venue
+        if let o = originOverride { return o.coordinate }
+        return location.isReal ? location.coordinate : LocationProvider.venue
     }
 
     private var pairPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 行き先を名前で探す
-            Button { showSearch = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.inkSecondary)
-                    Text(destination?.name ?? "行き先を検索")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote).foregroundStyle(Theme.inkSecondary)
-                }
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .background(Theme.surfaceMuted)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .accessibilityLabel("行き先を検索。いまは\(destination?.name ?? "未選択")")
-            .accessibilityHint("施設や店の名前で行き先を探します")
-
             headlineBlock
             timeRow
         }
@@ -323,14 +398,19 @@ struct ContentView: View {
         }
     }
 
+    /// 作った散歩の1行。**使う人に関係のある距離と時間だけ**を出す。
+    /// seed や行き先の選び方のような中の都合は `-diag` の時だけ。
     private func exploreLine(_ e: ExploreResult) -> String {
-        var t = e.source.label
-        if let d = e.distanceM { t += "・" + Fmt.meters(d) }
-        if let m = e.minutes { t += String(format: "・%.0f分", m) }
-        if let s = e.seed { t += "・seed \(s)" }
-        if let sel = e.destinationSelection { t += "・行き先 " + sel }
-        if let n = e.note { t += "・" + n }
-        return t
+        var parts: [String] = []
+        if let d = e.distanceM { parts.append(Fmt.meters(d)) }
+        if let m = e.minutes { parts.append(String(format: "%.0f分", m)) }
+        if let n = e.note { parts.append(n) }
+        if Diagnostics.on {
+            parts.insert(e.source.label, at: 0)
+            if let s = e.seed { parts.append("seed \(s)") }
+            if let sel = e.destinationSelection { parts.append("行き先 " + sel) }
+        }
+        return parts.joined(separator: "・")
     }
 
     private func requestExplore() {
@@ -424,17 +504,20 @@ struct ContentView: View {
                         .font(.footnote).foregroundStyle(Theme.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                environmentLines(r)
-                sourceLine(r)
+                if Diagnostics.on {
+                    environmentLines(r)
+                    sourceLine(r)
+                }
             } else {
-                Text("行き先を選ぶと、最短ルートと日陰ルートを比べます。")
+                Text("上の欄で行き先を選ぶと、最短ルートと日陰ルートを比べます。")
                     .font(.subheadline).foregroundStyle(Theme.inkSecondary)
             }
         }
     }
 
-    /// 本番 API を使った時だけ。`selection_state` と `objectives_compared` と数字を
-    /// **そのまま**出す（作れない数字は「不明」と出す。でっち上げない）。
+    /// **`-diag` を付けて起動した時だけ**出す開発用の行。`selection_state` と
+    /// `objectives_compared` と数字を**そのまま**出す（作れない数字は「不明」。でっち上げない）。
+    /// 既定で隠すのは、slot（30分ごとの計算）のような中の都合を使う人に見せないため。
     @ViewBuilder
     private func environmentLines(_ r: RouteComparison) -> some View {
         if let env = r.environment {
