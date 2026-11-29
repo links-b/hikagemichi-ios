@@ -17,6 +17,8 @@ struct DestinationSearchView: View {
     @State private var sourceLabel = ""
     @State private var elapsedMs: Double? = nil
     @State private var task: Task<Void, Never>? = nil
+    /// 取れなかった理由（端末で代わりに探さない）
+    @State private var failure: String? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -41,7 +43,13 @@ struct DestinationSearchView: View {
                         .accessibilityLabel("\(hit.name)。\(hit.detailLine)")
                         .accessibilityHint("ここまでの最短ルートと日陰ルートを比べます")
                     }
-                    if hits.isEmpty && !query.isEmpty && !searching {
+                    if let failure, !searching {
+                        Text(failure)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(failure)
+                    } else if hits.isEmpty && !query.isEmpty && !searching {
                         Text("見つかりませんでした")
                             .font(.subheadline)
                             .foregroundStyle(Theme.inkSecondary)
@@ -59,7 +67,7 @@ struct DestinationSearchView: View {
             .task {
                 focused = true
                 // 索引は main の外で作る（読み込み＋2-gram 索引の実測は README）
-                Task.detached(priority: .userInitiated) { PlaceIndex.shared.loadIfNeeded() }
+                // 端末側の索引は持たない（検索は `/v1/places/search` だけ）
             }
         }
     }
@@ -105,49 +113,49 @@ struct DestinationSearchView: View {
 
     private var statusText: String {
         if query.isEmpty {
-            return "端末に \(PlaceIndex.shared.count) 件（麻布台の台帳・館内の店・OSM の目印）"
+            return RegionalAPI.isEnrolled
+                ? "チームAPI（/v1/places/search）で探します"
+                : "クライアント証明書が入っていないので検索できません（設定から取り込めます）"
         }
         if searching { return "さがしています…" }
+        if let failure { return failure }
         var t = "\(hits.count)件"
         if !sourceLabel.isEmpty { t += "・" + sourceLabel }
         if let ms = elapsedMs { t += String(format: "・%.1fms", ms) }
         return t
     }
 
-    /// 1文字ごとに叩かない（本番 API 側は WAF が 60秒・同一IPで約100）。
+    /// 1文字ごとに叩かない（WAF が 60秒・同一IPで約100リクエスト）。
+    /// **端末側の代わりの検索は持たない**。取れなければ理由を出す。
     private func schedule() {
         task?.cancel()
-        let q = query
-        guard !q.trimmingCharacters(in: .whitespaces).isEmpty else {
-            hits = []; sourceLabel = ""; elapsedMs = nil; return
-        }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { hits = []; sourceLabel = ""; elapsedMs = nil; failure = nil; return }
         task = Task {
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try? await Task.sleep(nanoseconds: 250_000_000)
             if Task.isCancelled { return }
+            guard q.count >= 2 else {
+                hits = []; failure = "2文字以上で探します"; return
+            }
             searching = true
             defer { searching = false }
             let t0 = CFAbsoluteTimeGetCurrent()
-
-            // 1段目: 本番 API（証明書がある時だけ・2文字以上）
-            if RegionalAPI.isEnrolled, q.trimmingCharacters(in: .whitespaces).count >= 2 {
-                if let found = try? await RegionalAPI.searchPlaces(q, limit: 20, near: near), !found.isEmpty {
-                    if Task.isCancelled { return }
-                    hits = found
-                    sourceLabel = PlaceHit.Origin.regional.label
-                    elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-                    Perf.log(String(format: "地点検索（チームAPI）%.0fms %d件", elapsedMs ?? 0, found.count))
-                    return
-                }
+            do {
+                let found = try await RegionalAPI.searchPlaces(q, limit: 20, near: near)
+                if Task.isCancelled { return }
+                hits = found
+                failure = nil
+                sourceLabel = PlaceHit.Origin.regional.label
+                elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                Perf.log(String(format: "地点検索（チームAPI）%.0fms %d件 「%@」", elapsedMs ?? 0, found.count, q))
+            } catch {
+                if Task.isCancelled { return }
+                let f = (error as? RegionalAPI.Failure) ?? RegionalAPI.classify(error)
+                hits = []
+                failure = f.description
+                elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                Perf.log("地点検索 失敗: " + f.description)
             }
-            // 2段目: 同梱データ（オフライン）
-            let found = await Task.detached(priority: .userInitiated) {
-                PlaceIndex.shared.search(q, near: near, limit: 30)
-            }.value
-            if Task.isCancelled { return }
-            hits = found
-            sourceLabel = PlaceHit.Origin.bundled.label
-            elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-            Perf.log(String(format: "地点検索（同梱）%.1fms %d件 「%@」", elapsedMs ?? 0, found.count, q))
         }
     }
 }

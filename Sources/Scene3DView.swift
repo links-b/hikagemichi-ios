@@ -108,7 +108,7 @@ struct Scene3DView: View {
                 Text(headline)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(Theme.ink)
-                Text("\(stats.buildings)棟・\(stats.sourceLabel)")
+                Text(sourceLine)
                     .font(.caption)
                     .foregroundStyle(Theme.inkSecondary)
             }
@@ -160,6 +160,8 @@ struct Scene3DView: View {
         .padding(.bottom, 10)
         .background(.regularMaterial)
     }
+
+    private var sourceLine: String { "\(stats.buildings)棟・\(stats.sourceLabel)" }
 
     private var isNight: Bool { stats.sunAltitude <= 0 }
     /// 2D の `ShadowEngine` と同じ境目（高度 3° 以下は影が長すぎて意味がない）
@@ -258,7 +260,8 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
     /// `-bench3d` 用。時刻を端から端まで1フレーム1段で動かして fps を測る
     private var bench: Bench?
 
-    init(center: CLLocationCoordinate2D, radiusMeters: Double, buildingLimit: Int, stats: Scene3DStats) {
+    init(center: CLLocationCoordinate2D, radiusMeters: Double, buildingLimit: Int,
+         stats: Scene3DStats) {
         self.center = center
         self.radiusMeters = radiusMeters
         self.buildingLimit = buildingLimit
@@ -387,7 +390,7 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         DispatchQueue.main.async {
             self.stats.buildings = n
             self.stats.buildMs = ms
-            self.stats.sourceLabel = Scene3DSource.bundledPlateau(buildings: store.count).label
+            self.stats.sourceLabel = "端末の PLATEAU \(store.count)棟"
         }
     }
 

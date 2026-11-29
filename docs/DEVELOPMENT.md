@@ -30,6 +30,11 @@ open Hikagemichi.xcodeproj
 `project.yml` の Clip 側 `excludes` に書く。リソースは共有していない
 （Clip には `Resources/courses.json` だけ。15MB の上限があるため）。
 
+> **2026-11-29 13:19: 端末内の計算を削除し、経路と検索は API 一本化。**
+> `LocalRouter.swift` / `WalkGraph.swift` / `PlaceIndex.swift` と
+> `Resources/walkgraph.hkmg` / `Resources/places_local.json` は削除済み。
+> `PlaceHit` は `Sources/PlaceHit.swift` に移した。
+
 ## Sources/（UI）
 
 | ファイル | 役割 |
