@@ -178,6 +178,11 @@ struct ContentView: View {
         .onChange(of: location.coordinate != nil) { _, available in
             if available { startExploreIfReady() }
         }
+        .onChange(of: start?.id) { _, _ in
+            guard mode == .course else { return }
+            clearExplore()
+            startExploreIfReady()
+        }
     }
 
     private var topBar: some View {
@@ -194,14 +199,12 @@ struct ContentView: View {
                     }
                     .floatingPanel()
                 case .course:
-                    HStack(spacing: 10) {
-                        Image(systemName: "location").foregroundStyle(Theme.routeBlue).frame(width: 20)
-                        Text("現在地から").foregroundStyle(Theme.ink)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: Theme.tapSide)
-                    .floatingPanel()
+                    // **ここも押せるようにする。** ただの札にしていたので、散歩のときは
+                    // 検索が1つも出てこなかった（2026-11-29 本人「検索されない」）。
+                    // 周回の出発地を選べる＝行きたい場所から歩き出せる。
+                    locationRow(start?.name ?? "現在地から",
+                                icon: "location", label: "出発地を選ぶ（押すと検索できます）", target: .start)
+                        .floatingPanel()
                 case .view3d:
                     Spacer(minLength: 0)
                 }
@@ -602,12 +605,12 @@ struct ContentView: View {
 
     private func startExploreIfReady() {
         guard mode == .course, course == nil, !exploreLoading, exploreError == nil, !exploreCancelled,
-              location.coordinate != nil else { return }
+              origin != nil else { return }
         requestExplore(distanceM: 1500)
     }
 
     private func requestExplore(distanceM: Int) {
-        guard let origin = location.coordinate else { return }
+        guard let origin = self.origin else { return }
         clearExplore()
         exploreDistanceM = distanceM
         let mode: RegionalAPI.ExploreMode = .loop
