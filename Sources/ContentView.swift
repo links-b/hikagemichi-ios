@@ -306,22 +306,10 @@ struct ContentView: View {
                 SpotCardsView(course: course, selectedIndex: $selectedSpot)
             }
             VStack(spacing: 10) {
-                if mode == .pair { pairPanel } else { timeRow }
-                if mode == .course {
-                    Button {
-                        pickCourse()
-                    } label: {
-                        Text(course == nil ? "散歩コースを提案" : "別のコースを提案")
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 56)
-                            .background(Theme.routeBlue)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    .accessibilityLabel(course == nil ? "散歩コースを提案する" : "別の散歩コースを提案する")
-                    .accessibilityHint("現在地の近くで日陰の多いコースを1本選びます")
-                    explorePanel
+                switch mode {
+                case .pair:   pairPanel
+                case .course: explorePanel; timeRow   // 操作が先、時刻はその下
+                case .view3d: timeRow
                 }
             }
             .padding(.horizontal, 16)
@@ -355,7 +343,7 @@ struct ContentView: View {
     /// `/v1/routes/walking/explore`。**相手側はまだ実装中なので、失敗したら
     /// 同梱のコース4本に黙って落ちる**（落ちたことだけ隅に出す）。
     private var explorePanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("距離")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
@@ -377,19 +365,19 @@ struct ContentView: View {
                 requestExplore()
             } label: {
                 HStack(spacing: 8) {
-                    if exploreLoading { ProgressView().controlSize(.mini) }
-                    Text("この距離で散歩を作る")
-                        .font(.body.weight(.bold))
+                    if exploreLoading { ProgressView().controlSize(.mini).tint(.white) }
+                    Text(course == nil ? "散歩コースを作る" : "別のコースを作る")
+                        .font(.title3.weight(.bold))
                 }
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 48)
-                .foregroundStyle(Theme.ink)
-                .background(Theme.surfaceMuted)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .frame(minHeight: 56)
+                .foregroundStyle(.white)
+                .background(Theme.routeBlue)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            .accessibilityLabel("この距離で散歩を作る")
-            .accessibilityHint("指定した距離に合う散歩の経路を作ります")
-            if let e = exploreResult {
+            .accessibilityLabel(course == nil ? "散歩コースを作る" : "別の散歩コースを作る")
+            .accessibilityHint("現在地から、指定した距離で日陰の多い道を選びます")
+            if let e = exploreResult, !exploreLine(e).isEmpty {
                 Text(exploreLine(e))
                     .font(.caption).foregroundStyle(Color(white: 0.45))
                     .fixedSize(horizontal: false, vertical: true)
@@ -398,8 +386,6 @@ struct ContentView: View {
         }
     }
 
-    /// 作った散歩の1行。**使う人に関係のある距離と時間だけ**を出す。
-    /// seed や行き先の選び方のような中の都合は `-diag` の時だけ。
     private func exploreLine(_ e: ExploreResult) -> String {
         var parts: [String] = []
         if let d = e.distanceM { parts.append(Fmt.meters(d)) }
