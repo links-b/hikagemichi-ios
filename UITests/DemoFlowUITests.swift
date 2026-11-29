@@ -135,30 +135,23 @@ final class DemoFlowUITests: XCTestCase {
         app.buttons["閉じる"].tap()
     }
 
-    func testLoadsTheVisibleGroundTextureTiles() throws {
+    func testLoadsTheVisibleGroundTextureAndBuildingTiles() throws {
         let app = XCUIApplication()
+        app.launchArguments.append("-diag")
         app.launch()
-        let mapData = app.buttons["地図データ"]
-        XCTAssertTrue(mapData.waitForExistence(timeout: 10))
-        mapData.tap()
-        XCTAssertTrue(app.switches["ベイク済み地面テクスチャ"].waitForExistence(timeout: 10))
 
-        let status = app.staticTexts.matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND label CONTAINS %@", "地面テクスチャ ", "タイル")).firstMatch
-        if !status.waitForExistence(timeout: 18) {
+        let ground = sceneProgress(in: app, matching: "地面テクスチャ ")
+        if !ground.waitForExistence(timeout: 18) {
             let missingIdentity = app.staticTexts.matching(NSPredicate(
                 format: "label CONTAINS %@", "クライアント証明書が端末に入っていません")).firstMatch
             if missingIdentity.exists { throw XCTSkip("実通信の検証にはクライアント証明書が必要です") }
             XCTFail("地面テクスチャの取得が始まりませんでした")
             return
         }
-        let allVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard status.exists else { return false }
-            let quantities = status.label.split { !$0.isNumber }.suffix(2).compactMap { Int($0) }
-            return quantities.count == 2 && quantities[0] == quantities[1] && quantities[0] > 1
-        }, object: status)
-        XCTAssertEqual(XCTWaiter.wait(for: [allVisible], timeout: 75), .completed, status.label)
-        shoot("visible-ground-textures")
+        let buildings = sceneProgress(in: app, matching: "建物モデル ")
+        XCTAssertTrue(waitForCompleteSceneTiles(ground, minimum: 2), app.debugDescription)
+        XCTAssertTrue(waitForCompleteSceneTiles(buildings, minimum: 2), app.debugDescription)
+        shoot("visible-ground-textures-and-buildings")
     }
 
     func testCredits() {

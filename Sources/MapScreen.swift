@@ -233,6 +233,8 @@ struct MapScreen: UIViewRepresentable {
 
         func installBasemap(on map: MKMapView) {
             let key = RegionalBasemap.catalogKey(parent.catalog)
+            // カタログがまだ来ていない間は何も敷かない（敷くと真っ白になる）
+            guard !key.isEmpty else { return }
             guard tileCatalogKey != key else { return }
             tileCatalogKey = key
             let previous = basemap
