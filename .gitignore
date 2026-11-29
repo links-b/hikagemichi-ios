@@ -5,3 +5,5 @@ xcuserdata/
 .DS_Store
 *.ipa
 *.dSYM.zip
+.simdevice
+Hikagemichi.xcodeproj/
