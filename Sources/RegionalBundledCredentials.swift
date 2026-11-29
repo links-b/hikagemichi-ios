@@ -21,6 +21,15 @@ import Security
 enum RegionalBundledCredentials {
 
     /// 同梱の `.p12` のパスフレーズ。鍵と一緒に入っているので秘密ではない。
+    ///
+    /// 罠（2026-11-29）: ここを変えても `.p12` を作り直さないと意味が無い。
+    /// 実際、先方からもらった `.p12`（パスフレーズ不明）をそのまま同梱していたため
+    /// `SecPKCS12Import` が errSecPkcs12VerifyFailure で落ち、識別情報が1つも
+    /// 入らず全エンドポイントが「証明書が無いので叩かない」になっていた。
+    /// 作り直しは client.key / client.crt から:
+    ///   openssl pkcs12 -export -out client-hkm.p12 -inkey client.key -in client.crt \
+    ///     -certfile root-ca.pem -passout pass:hikagemichi \
+    ///     -keypbe AES-256-CBC -certpbe AES-256-CBC -macalg sha256
     private static let passphrase = "hikagemichi"
 
     /// 同梱のルートCA（公開情報）。サーバ信頼の起点に足す。
