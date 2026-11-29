@@ -1,0 +1,24 @@
+name: iOS build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Generate Xcode project
+        run: |
+          brew list --versions xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build for the iOS simulator
+        run: >
+          xcodebuild -project Hikagemichi.xcodeproj -scheme Hikagemichi
+          -configuration Debug -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO build

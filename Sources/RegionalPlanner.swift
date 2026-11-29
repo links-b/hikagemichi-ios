@@ -128,7 +128,7 @@ enum RegionalPlanner {
     /// **ラスタ全体は落とさない。** 1回16点・最大4回＝64点まで。
     private static let maxSampleRequests = 4
 
-    private static func sampleShade(along coords: [CLLocationCoordinate2D],
+    static func sampleShade(along coords: [CLLocationCoordinate2D],
                                     slot: String?) async throws -> [ShadePoint] {
         let budget = RegionalAPI.maxSamplesPerRequest * maxSampleRequests
         let picked = thin(coords, to: budget)

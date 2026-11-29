@@ -43,9 +43,10 @@ open Hikagemichi.xcodeproj
 | ファイル | 役割 |
 |---|---|
 | `Models.swift` | `Course` / `Spot` / `Building` / API のレスポンス型。JSON のスキーマを変えるならまずここ |
-| `CourseRepository.swift` | **データの入口はここ1箇所**。起動時に同梱 JSON を読み、API が返ったら `merge` で差し替える。古い配信を掴まない判定もここ |
-| `API.swift` | 第二候補＝自前の AWS Lambda Function URL。**エンドポイントの差し替えはこのファイルの定数1つ**。写真の S3 ベース URL も |
-| `RegionalAPI.swift` | 第一候補＝チームの EC2 Regional API（mTLS）。Keychain から identity を引いて `URLSession` の challenge に出す。証明書が無ければ即あきらめる（352行） |
+| `CourseRepository.swift` | 同梱のコース JSON と建物データを読む |
+| `API.swift` | 静的なスポット写真の S3 URL |
+| `RegionalAPI.swift` | mTLS セッション。Keychain からクライアント識別情報を取得して TLS に提示する |
+| `RouteAPI.swift` | Regional API の最短と日射プロファイルを比較画面用に変換する |
 | `RegionalPlanner.swift` | Regional API を「コースの脚ごとに歩行経路を引く」形で使う層。1回押すごとの通信を10本以内に抑える |
 | `LocationProvider.swift` | 現在地。取れないときは会場（麻布台ヒルズ 35.6626, 139.7414）に落ちる |
 
@@ -95,6 +96,5 @@ README に貼る画像はここから出している。
   （ラベル `tech.gashin.hikagemichi.regional`）から引く。
 - **スクリーンショットは `docs/shots/` に 600px の JPEG で置く。** 原寸の `shots/` は gitignored
   （1枚2MBで repo が太る）。
-- **三段構えを崩さない。** Regional API が落ちても Lambda へ、Lambda が落ちても同梱 JSON へ。
-  どの段でもデモが最後まで動くこと。
+- 経路・観測データの通信は Regional API の mTLS に統一する。接続できなければ同梱コースを使用する。
 - **「日陰」と言い切らない。** 原意は「直達日射が少ない」。画面の文言を変えるときも守る。

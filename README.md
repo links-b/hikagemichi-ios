@@ -84,54 +84,24 @@ gashin-ws 側からは同じことを1行で回せる:
 ```bash
 _tools/hikagemichi/hkm build     # xcodegen → xcb build
 _tools/hikagemichi/hkm run       # install → 位置セット → launch
-_tools/hikagemichi/hkm status    # API(Lambda・Regional)の生死
+_tools/hikagemichi/hkm status    # Regional API の疎通確認
 ```
 
 通しで触って各状態を撮るには UI テスト（`xcb ... test`）。
 押す→送る→スライダー→出典 まで通る。画像は `.xcresult` の添付から出す。
 
-## 2点間 API（`/v1/route`）
+## Regional API への接続
 
-```
-GET {API_BASE}/v1/route?from=LAT,LON&to=LAT,LON&at=ISO8601
-```
+二点間比較は `GET /v1/routes/walking` を `profile=walking` と `profile=shade` で呼びます。日射プロファイルには選択時刻の `slot` を付けます。直線距離が 1.5 km を超える場合や指定時刻の観測枠がない場合は、最短経路と比較できない理由を表示します。GeoJSON の座標順は経度、緯度です。
 
-- `at` の `+` は**必ず `%2B` にする**（素の `+` は空白に化けて 400）。`API.jst` で作って置換している。
-- 応答は約 0.7〜2.0 秒（実測 730ms / 2011ms）。`RouteAPI.timeout = 8` 秒。
-- `comparison.same_route` が true のことがある（すでに最短が日陰）。
-  その時 `headline` は「同じ道です（すでに日陰が最短）」。**壊れたように見せない。**
-- 日没後は `daylight: false` で `shady` / `comparison` が null。見出しは「いまは夜間です」。
-- 400 のときは `{"error": "..."}` が日本語で返るので、そのまま画面に出す。
-- **見出しの文字列はサーバが作った物をそのまま出す**（アプリ側で言い換えない）。
+`https://regional-api.test` への接続に必要なもの
 
-## データの出どころは三段構え（崩さない）
+1. Keychain のラベル `tech.gashin.hikagemichi.regional` で取得できるクライアント識別情報。発行済み証明書と CSR に対応する端末側の秘密鍵を組み合わせます。
+2. 端末上で信頼済みのサーバー用 CA。
+3. `regional-api.test` を解決できる管理 DNS。
+4. ALB が許可する送信元 IP。
 
-| 段 | 相手 | いつ使うか | 入口 |
-|---|---|---|---|
-| 1 | チームの Regional API（EC2・mTLS） | 端末に**クライアント証明書がある時だけ** | `Sources/RegionalAPI.swift` / `RegionalPlanner.swift` |
-| 2 | 自前の AWS Lambda Function URL | 証明書が無い・つながらない・3.5秒で返らない | `Sources/API.swift` |
-| 3 | 同梱 `Resources/courses.json` | オフライン | `Sources/CourseRepository.swift` |
-
-### なぜ三段にしたか
-
-第一候補 `https://regional-api.test` は**私設CAの `.test` ホスト名**で、
-
-1. クライアント証明書（Keychain の `kSecClassIdentity`）
-2. 私設ルートCAの信頼
-3. DNS 解決
-4. 送信元IPの許可
-
-の**4つが揃わないと一切つながらない**。会場でこの4つが揃う保証が無いので、
-**壇上で死なないために**「証明書が入った瞬間に本番へ切り替わり、無ければ黙って第二候補へ落ちる」形にした。
-第三段の同梱 JSON があるので、電波が無くてもデモは必ず最後まで動く。
-
-`ATS は有効のまま`。証明書検証の無効化も `.test` 用の独自 TrustEvaluator も**書いていない**。
-証明書と鍵は repo に入れない（Keychain のラベル `tech.gashin.hikagemichi.regional` から引く）。
-
-Regional API で使っているのは4つだけ:
-`GET /v1/routes/walking?...&profile=shade[&slot=]`（コースのスポット間を1脚ずつ・GeoJSON は**経度,緯度**の順）/
-`GET /v1/snapshots` / `GET /v1/samples`（線の塗り分け・**1回16点・最大4回=64点まで**、ラスタ全体は落とさない）/
-`GET /v1/places/search`。
+二点間比較とコース更新の通信は同じ mTLS セッションを使います。接続できない場合、二点間比較にはエラーを表示し、散歩コースは同梱 JSON で続けます。スポット写真は静的素材です。ATS と標準のサーバー証明書検証を使います。
 
 ## 影の計算（2026-11-29 に作り直した）
 
@@ -412,8 +382,7 @@ xcrun simctl launch $SIM tech.gashin.hikagemichi.Clip \
 
 ## 既知の未解決（更新版）
 
-- **Regional API は未疎通。** クライアント証明書が無いので、**第二候補（Lambda）に落ちる経路しか
-  通していない**。証明書が入れば第一候補へ自動で切り替わるが、その経路は実測していない。
+- 実機の疎通には、上記のクライアント識別情報、サーバー CA、DNS、送信元 IP の確認が必要です。
 - **手元の日陰率は「画面に映っている区間」だけで数える。** 影は画面＋20% の範囲しか作らないので、
   コースの一部が画面外だとその区間は分母に入れない（日向と数えると嘘になるため）。
   コースを選ぶと地図が全体に合うので普段は問題にならないが、**手で大きく寄せると数字が変わる**。
