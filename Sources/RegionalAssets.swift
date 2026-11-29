@@ -313,7 +313,7 @@ extension RegionalAPI {
                      URLQueryItem(name: "x", value: String(x)),
                      URLQueryItem(name: "y", value: String(y))]
         guard let u = url(path: "/v1/osm/tile", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u)
+        let (data, http) = try await getRaw(u, cachePolicy: .useProtocolCachePolicy)
         if http.statusCode == 204 || data.isEmpty { return nil }
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         guard ct.contains("vector-tile") || ct.contains("octet-stream") else {
@@ -464,7 +464,8 @@ extension RegionalAPI {
         await ok("/v1/grid") { let g = try await grid(); return "cell \(g.cell_m ?? 0)m shape \(g.raster_shape ?? [])" }
         await ok("/v1/snapshots") { let s = try await snapshots(); slot = s.latest; return "\(s.slots_utc.count)本 最新 \(s.latest ?? "-")" }
         await ok("/v1/snapshot") {
-            let p = try await snapshot(slot: slot ?? slotString(for: Date()))
+            guard let slot else { throw Failure.unsupported("公開スロットがありません") }
+            let p = try await snapshot(slot: slot)
             return "\(p.slot_utc ?? "-") 衛星雲=\(p.satellite_cloud.map(String.init) ?? "不明") 風=\(p.wind_model?.method ?? "不明")"
         }
         await ok("/v1/samples") {
@@ -475,13 +476,11 @@ extension RegionalAPI {
         }
         await ok("/v1/region") {
             let r = try await region(slot: slot, layer: .solar, height: 64, width: 64, center: here)
-            let valid = r.values.compactMap { $0 }
-            let avg = valid.isEmpty ? nil : valid.reduce(0, +) / valid.count
-            return "\(r.height)x\(r.width) row \(r.row) col \(r.col) 有効 \(valid.count)/\(r.values.count) 平均 \(avg.map(String.init) ?? "不明") \(r.layer.units)"
+            return "\(r.height)x\(r.width) row \(r.row) col \(r.col) \(r.layer.units)"
         }
         await ok("/v1/places/search") {
             let p = try await searchPlaces("東京タワー", limit: 3, near: here)
-            return p.map { "\($0.name)(\($0.kind) \($0.distanceM.map { Int($0) }.map(String.init) ?? "?")m)" }.joined(separator: ", ")
+            return p.places.map { "\($0.name)(\($0.kind) \($0.distanceM.map { Int($0) }.map(String.init) ?? "?")m)" }.joined(separator: ", ")
         }
         await ok("/v1/routes/walking") {
             let r = try await walkingRoute(from: here, to: there, profile: .walking)

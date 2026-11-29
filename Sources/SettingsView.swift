@@ -26,12 +26,6 @@ struct SettingsView: View {
                 hostSection
                 probeSection
                 telemetrySection
-                Section("この端末のデータ（計算はしない）") {
-                    LabeledContent("散歩コース（同梱）",
-                                   value: "\(CourseRepository.shared.courses.count) 本")
-                    LabeledContent("建物（PLATEAU）",
-                                   value: CourseRepository.shared.buildingsCount.map { "\($0) 棟" } ?? "未読み込み")
-                }
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
@@ -70,11 +64,12 @@ struct SettingsView: View {
                 Button(role: .destructive) {
                     RegionalEnrollment.remove()
                     self.summary = nil
-                    message = "証明書を消しました（第二候補の自前AWSに戻ります）"
+                    probeResult = nil
+                    message = "証明書を削除しました。AWS API の利用にはクライアント証明書が必要です。"
                     isError = false
                 } label: { Text("この証明書を消す") }
             } else {
-                Text("入っていません。チームAPIは使わず、自前AWS→同梱データで動きます。")
+                Text("AWS API を使うにはクライアント証明書を取り込んでください。")
                     .font(.footnote).foregroundStyle(Theme.inkSecondary)
             }
 
@@ -115,7 +110,7 @@ struct SettingsView: View {
             summary = try RegionalEnrollment.importP12(at: url, passphrase: passphrase)
             isError = false
             message = RegionalAPI.isEnrolled
-                ? "取り込みました。次の検索からチームAPIを第一候補にします。"
+                ? "取り込みました。AWS API に接続できます。"
                 : "取り込めましたが、Keychain から引けません（ラベルを確認してください）"
             passphrase = ""
             pickedURL = nil
@@ -150,7 +145,7 @@ struct SettingsView: View {
 
     private var probeSection: some View {
         Section("つながるか試す") {
-            LabeledContent("いまの段", value: RegionalAPI.stageLabel)
+            LabeledContent("API 接続設定", value: RegionalAPI.stageLabel)
             Button {
                 probing = true
                 probeResult = nil

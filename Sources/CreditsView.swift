@@ -4,28 +4,29 @@ struct CreditsView: View {
     static let mapAttribution = "© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント"
 
     @Environment(\.dismiss) private var dismiss
-    /// チームAPI が返した帰属表示。**サーバの文字列をそのまま出す**（自分で書き換えない）
     @State private var serverAttribution: [String] = []
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Group {
-                        Text("ヒカゲミチ").font(.title2.bold())
-                        Text("現在地から、日陰をつないだ散歩コースを出します。建物の影は太陽の位置と建物の高さから計算しています。")
-                            .font(.body)
-                    }
+                    Text("ヒカゲミチ").font(.title2.bold())
+                    Text("AWS の経路・日射・建物データを表示する散歩アプリです。")
                     Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("データの出典").font(.headline)
+                        Link("© OpenStreetMap contributors（ODbL 1.0）",
+                             destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                        Link("PLATEAU 2022 東京23区（加工済み）",
+                             destination: URL(string: "https://www.geospatial.jp/ckan/dataset/plateau-tokyo23ku-2022")!)
+                        Text("地点検索は Amazon Location Service Places を利用しています。")
+                    }
+                    if !serverAttribution.isEmpty {
+                        section("AWS API の帰属表示", serverAttribution)
+                    }
                     section("イベント", ["LINKS:POWER of DATA x DATA 2026ハッカソンイベント",
                                      "国土交通省 Project LINKS"])
-                    section("データの出典", dataSources)
-                    if !serverAttribution.isEmpty {
-                        section("チームAPI が返した帰属表示", serverAttribution)
-                    }
-                    section("チーム", ["ヒカゲミチ"])
-                    photoCreditsSection
-                    Text("本アプリは上記データを加工して作成したものであり、各提供者が内容を保証するものではありません。")
+                    Text("各データの提供者がアプリの内容を保証するものではありません。")
                         .font(.footnote)
                         .foregroundStyle(Theme.inkSecondary)
                 }
@@ -44,67 +45,24 @@ struct CreditsView: View {
         }
     }
 
-    private var repo: CourseRepository { .shared }
-
-    /// 証明書が入っている時だけ、チームAPI の帰属表示を取って**そのまま**並べる。
-    /// 取れなければ何も足さない（同梱の1行だけで成り立つようにしてある）。
     private func loadServerAttribution() async {
-        guard RegionalAPI.isEnrolled, serverAttribution.isEmpty else { return }
-        guard let c = try? await RegionalAPI.plateauTiles() else { return }
-        var lines: [String] = []
-        if let a = c.attribution { lines.append(a) }
-        if let l = c.street_object_layer {
-            if let a = l.attribution { lines.append(a) }
-            if let lic = l.openstreetmap_license { lines.append(lic) }
-        }
-        serverAttribution = lines
-    }
+        guard RegionalAPI.isEnrolled else { return }
 
-    private var dataSources: [String] {
-        var lines = [
-            "建物の形と高さ: 国土交通省 PLATEAU 3D都市モデル（LOD2 実測高さ）",
-            "道路・歩道・経路: © OpenStreetMap contributors（ODbL 1.0）／経路探索 Valhalla",
-            "地図の表示: Apple マップ（MapKit）",
-            "太陽位置の計算: NOAA Solar Calculator の式",
-        ]
-        if let n = repo.buildingsCount {
-            lines.insert("影の計算に使った建物: \(n.formatted())棟"
-                + (repo.buildingsSource.map { "（\($0)）" } ?? ""), at: 1)
-        }
-        // トップレベルの attribution は上のイベント欄と重なるので、重複する部分は足さない
-        if let a = repo.attribution, !a.isEmpty, !a.contains("LINKS:POWER") { lines.append(a) }
-        return lines
-    }
-
-    @ViewBuilder
-    private var photoCreditsSection: some View {
-        let credits = repo.photoCredits.sorted { $0.key < $1.key }
-        if !credits.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("写真").font(.headline).foregroundStyle(Theme.ink)
-                Text("いずれも Wikimedia Commons より。")
-                    .font(.subheadline).foregroundStyle(Theme.inkSecondary)
-                ForEach(credits, id: \.key) { key, c in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(c.commons_file ?? key)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.ink)
-                        Text("\(c.author ?? "作者不明") / \(c.license ?? "ライセンス不明")")
-                            .font(.footnote).foregroundStyle(Theme.inkSecondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(c.commons_file ?? key)。撮影 \(c.author ?? "作者不明")。ライセンス \(c.license ?? "不明")")
-                }
-            }
-        }
+        async let osm = try? RegionalAPI.osmTiles()
+        async let plateau = try? RegionalAPI.plateauTiles()
+        let (map, buildings) = await (osm, plateau)
+        let streetObjects = buildings?.street_object_layer
+        let entries = [map?.attribution?.text, buildings?.attribution,
+                       streetObjects?.attribution, streetObjects?.openstreetmap_license]
+        var seen = Set<String>()
+        serverAttribution = entries.compactMap { $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     private func section(_ title: String, _ lines: [String]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline).foregroundStyle(Theme.ink)
             ForEach(lines, id: \.self) { line in
-                Text("・" + line).font(.subheadline).foregroundStyle(Theme.inkSecondary)
+                Text(line).font(.subheadline).foregroundStyle(Theme.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

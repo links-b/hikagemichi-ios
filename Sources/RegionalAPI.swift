@@ -2,38 +2,15 @@ import Foundation
 import Security
 import CoreLocation
 
-/// チームの本番 API（Tokyo regional API）。`ec2-backend/docs/api.md` が正典。
-///
-/// **第一候補**。ただし `https://regional-api.test` は私設CAの `.test` ホスト名で、
-/// ①クライアント証明書 ②私設ルートCAの信頼 ③DNS 解決 ④送信元IPの許可
-/// の4つが揃わないと一切つながらない。会場で揃う保証が無いので、
-/// **証明書が無ければ黙って第二候補（Lambda）へ落ちる**のが正しい動き。
-///
-/// ATS は有効のまま。証明書検証の無効化も `.test` 用の独自 TrustEvaluator も書かない。
-///
-/// この型に入れた罠（api.md に明記されている物）:
-/// - GeoJSON は **経度,緯度**。MapKit に渡すときは `latitude: p[1], longitude: p[0]`。
-///   入れ替えると座標が太平洋に飛ぶ。
-/// - クエリに素の `+` が入ると**サーバ側で空白**になる。`percentEncodedQuery` で `%2B` に直す。
-/// - `profile=walking` に `slot` を付けると **400 invalid_walking_profile**。
-/// - 環境プロファイル（shade / shade_wind）は**直線距離 1.5km 上限**。
-/// - `Retry-After` を見てから指数バックオフ＋ジッタ。`429`/`503` はリトライ、`422` は入力を直す。
-/// - ステータスと Content-Type を見てから復号（生ラスタと JSON エラーを取り違えない）。
-/// - `204` は空タイル。
+/// AWS Regional API の認証・通信・ワイヤ形式のデコード。
+/// GeoJSON の座標順は [経度, 緯度]。歩行 profile には slot を付けない。
 enum RegionalAPI {
 
     // MARK: - ホスト名（設定から上書きできる）
 
     private static let hostKey = "regional.host"
 
-    /// 2026-11-29 に確定した**実ホスト名**（チームの PR #1）。
-    /// `regional-api.test` は私設CAの `.test` 名で端末の DNS では引けなかったが、
-    /// このホストは**公衆DNSで引ける**ので、残る条件はクライアント証明書・
-    /// サーバ証明書の信頼・送信元IPの許可の3つ。
     static let defaultHost = "tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com"
-
-    /// 以前の既定（私設CA・`.test`）。設定画面に戻せるよう名前だけ残す。
-    static let legacyHost = "regional-api.test"
 
     /// 設定画面から差し替えられる。
     ///
@@ -66,14 +43,9 @@ enum RegionalAPI {
     /// 環境プロファイルの経路（サンプリングが入る）と explore はこちら。
     static let slowTimeout: TimeInterval = 10
 
-    /// 環境プロファイルが扱える直線距離の上限（api.md）
-    static let shadeProfileMaxSeparationM: Double = 1500
-    /// 普通の `profile=walking` の直線距離の上限（api.md）
-    static let walkingMaxSeparationM: Double = 12_000
-
     // MARK: - 在席確認
 
-    /// 端末に識別情報が入っているか。入っていなければ第二候補へ。
+    /// クライアント証明書が登録されているか。
     static var isEnrolled: Bool { identity() != nil }
 
     /// Keychain から `SecIdentity` を1つ引く。無ければ nil。
@@ -96,6 +68,12 @@ enum RegionalAPI {
     private static var cachedSession: URLSession?
     private static var cachedDelegate: TokyoAPITLS?
     private static let sessionLock = NSLock()
+    private static var revision = UUID()
+
+    static var configurationRevision: UUID {
+        sessionLock.lock(); defer { sessionLock.unlock() }
+        return revision
+    }
 
     /// mTLS 専用のセッション。識別情報が無ければ nil（＝叩きに行かない）。
     static func session() -> URLSession? {
@@ -108,6 +86,7 @@ enum RegionalAPI {
         config.timeoutIntervalForRequest = slowTimeout
         config.timeoutIntervalForResource = slowTimeout * 2
         config.waitsForConnectivity = false
+        config.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 0, directory: nil)
         let s = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         cachedDelegate = delegate
         cachedSession = s
@@ -119,6 +98,7 @@ enum RegionalAPI {
         cachedSession?.invalidateAndCancel()
         cachedSession = nil
         cachedDelegate = nil
+        revision = UUID()
     }
 
     // MARK: - URL 組み立て
@@ -180,6 +160,21 @@ enum RegionalAPI {
         var status: Int? { if case .http(let c, _) = self { return c }; return nil }
     }
 
+    static func message(for error: Error) -> String {
+        (error as? Failure ?? classify(error)).description
+    }
+
+    static func slotLabel(_ slot: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        guard let date = formatter.date(from: slot) else { return slot }
+        formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
+        formatter.dateFormat = "M/d HH:mm 'JST'"
+        return formatter.string(from: date)
+    }
+
     private struct ErrorBody: Decodable { let error: String }
 
     // MARK: - GET 1本（リトライはここだけ）
@@ -188,16 +183,18 @@ enum RegionalAPI {
     /// `429` / `503` だけ再試行する。`4xx` は入力の問題なのでそのまま返す。
     private static let maxAttempts = 3
 
-    static func getRaw(_ url: URL, timeout: TimeInterval = RegionalAPI.timeout)
+    static func getRaw(_ url: URL, timeout: TimeInterval = RegionalAPI.timeout,
+                       cachePolicy: URLRequest.CachePolicy = .reloadIgnoringLocalCacheData)
         async throws -> (Data, HTTPURLResponse) {
         guard let session = session() else { throw Failure.notEnrolled }
         var attempt = 0
         while true {
+            try Task.checkCancellation()
             attempt += 1
             var req = URLRequest(url: url)
             req.httpMethod = "GET"
             req.timeoutInterval = timeout
-            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.cachePolicy = cachePolicy
 
             let data: Data, resp: URLResponse
             do { (data, resp) = try await session.data(for: req) }
@@ -221,7 +218,7 @@ enum RegionalAPI {
                 // Retry-After が無ければ 0.4s → 0.8s の指数、どちらにもジッタを足す
                 let base = after ?? (0.4 * pow(2, Double(attempt - 1)))
                 let wait = min(base, 3) + Double.random(in: 0...0.25)
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 continue
             }
             throw Failure.http(http.statusCode, code)
@@ -255,7 +252,7 @@ enum RegionalAPI {
 
     /// いまどの段で動いているか（設定画面に出す）
     static var stageLabel: String {
-        isEnrolled ? "チームAPI（mTLS）が第一候補" : "端末の中だけ（クライアント証明書が無いため）"
+        isEnrolled ? "チームAPI（mTLS）" : "クライアント証明書が未登録"
     }
 
     /// JSON を取る。**Content-Type を見てから復号する**（生ラスタや protobuf を
@@ -523,10 +520,15 @@ enum RegionalAPI {
         let attribution: String?
     }
 
+    struct PlaceSearchResult {
+        let places: [PlaceHit]
+        let attribution: String?
+    }
+
     /// 場所の検索。`q` は 2〜80 文字、`limit` は 1〜20。
     /// `lat`/`lon` は**両方そろえて**渡す（片方だけだと効かない）。
     static func searchPlaces(_ q: String, limit: Int = 8,
-                             near: CLLocationCoordinate2D? = nil) async throws -> [PlaceHit] {
+                             near: CLLocationCoordinate2D? = nil) async throws -> PlaceSearchResult {
         let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, trimmed.count <= 80 else {
             throw Failure.unsupported("検索語は 2〜80 文字です")
@@ -538,18 +540,16 @@ enum RegionalAPI {
             items.append(URLQueryItem(name: "lon", value: deg(near.longitude)))
         }
         let r = try await getJSON(PlacesGeoJSON.self, path: "/v1/places/search", items: items)
-        return (r.features ?? []).compactMap { f in
+        let places: [PlaceHit] = (r.features ?? []).compactMap { f in
             guard let c = f.geometry?.coordinates, c.count >= 2 else { return nil }
             let coord = CLLocationCoordinate2D(latitude: c[1], longitude: c[0])   // 緯度は [1]
-            var d = f.properties?.distance_m
-            if d == nil, let near {
-                d = CourseRepository.meters(near.latitude, near.longitude, coord.latitude, coord.longitude)
-            }
+            guard CLLocationCoordinate2DIsValid(coord) else { return nil }
             return PlaceHit(name: f.properties?.name ?? "（名前なし）",
                             kind: f.properties?.category ?? f.properties?.place_type ?? "",
                             facility: f.properties?.address,
-                            coordinate: coord, distanceM: d, origin: .regional)
+                            coordinate: coord, distanceM: f.properties?.distance_m)
         }
+        return PlaceSearchResult(places: places, attribution: r.attribution)
     }
 
     // MARK: - /v1/routes/walking
@@ -601,8 +601,6 @@ enum RegionalAPI {
             return c >= 0.8
         }
 
-        /// 日中か夜か（太陽高度の符号で出し分ける）
-        var isDaylight: Bool { daylight ?? ((sun_elevation_deg ?? -1) > 0) }
     }
 
     struct RouteProperties: Decodable {
@@ -692,7 +690,6 @@ enum RegionalAPI {
         case walking, shade, shade_wind
         /// 環境プロファイルか（slot を付けられるのはこちらだけ）
         var isEnvironmental: Bool { self != .walking }
-        var maxSeparationM: Double { isEnvironmental ? shadeProfileMaxSeparationM : walkingMaxSeparationM }
     }
 
     /// 歩行経路1本。
@@ -703,12 +700,6 @@ enum RegionalAPI {
                              to: CLLocationCoordinate2D,
                              profile: WalkingProfile = .shade,
                              slot: String? = nil) async throws -> WalkingRoute {
-        let sep = CourseRepository.meters(from.latitude, from.longitude, to.latitude, to.longitude)
-        guard sep <= profile.maxSeparationM else {
-            throw Failure.unsupported(profile.isEnvironmental
-                ? "環境プロファイルは直線 1.5km まで（いまは \(Int(sep))m）"
-                : "歩行経路は直線 12km まで（いまは \(Int(sep))m）")
-        }
         var items = [
             URLQueryItem(name: "from_lat", value: deg(from.latitude)),
             URLQueryItem(name: "from_lon", value: deg(from.longitude)),
@@ -719,13 +710,6 @@ enum RegionalAPI {
         if profile.isEnvironmental, let slot { items.append(URLQueryItem(name: "slot", value: slot)) }
         return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking", items: items,
                                  timeout: profile.isEnvironmental ? slowTimeout : timeout)
-    }
-
-    /// 文字列で profile を渡す従来の形（呼び出し側の互換のため残す）
-    static func walkingRoute(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D,
-                             profile: String, slot: String? = nil) async throws -> WalkingRoute {
-        try await walkingRoute(from: from, to: to,
-                               profile: WalkingProfile(rawValue: profile) ?? .shade, slot: slot)
     }
 
     // MARK: - /v1/routes/walking/explore
@@ -754,24 +738,7 @@ enum RegionalAPI {
                                  timeout: slowTimeout)
     }
 
-    // MARK: - スロット
 
-    /// `YYYYMMDDTHHMMSSZ`（UTC・:00 か :30 に丸める）
-    static func slotString(for date: Date) -> String {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        let c = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        let minute = (c.minute ?? 0) < 30 ? 0 : 30
-        return String(format: "%04d%02d%02dT%02d%02d00Z",
-                      c.year ?? 2026, c.month ?? 1, c.day ?? 1, c.hour ?? 0, minute)
-    }
-
-    /// 最新のスロット。取れなければ端末の時計から作った物（api.md の「リストを先に読む」に
-    /// 従えないときの最後の手段）。**比較は必ずこの1つで**。
-    static func latestSlot(fallback date: Date = Date()) async -> String {
-        if let s = try? await snapshots().latest { return s }
-        return slotString(for: date)
-    }
 }
 
 /// api.md の実装例そのまま。クライアント証明書のチャレンジにだけ答え、
