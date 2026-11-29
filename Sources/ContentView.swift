@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var apiRevision = RegionalAPI.configurationRevision
     @State private var showCredits = false
     @State private var showSettings = false
+    @State private var showMapData = false
     @State private var incomingP12: URL?
     @State private var searchTarget: SearchTarget?
     @State private var start: PlaceHit?
@@ -31,8 +32,7 @@ struct ContentView: View {
     @State private var course: Course?
     @State private var selectedSpot = 0
     @State private var showingSpot = false
-    @State private var exploreDistance: Double = 1500
-    @State private var exploreMode: RegionalAPI.ExploreMode = .loop
+    @State private var exploreCancelled = false
     @State private var exploreTask: Task<Void, Never>?
     @State private var exploreError: String?
     @State private var exploreLoading = false
@@ -124,12 +124,21 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 8)
-                    bottomPanel
+                    Text(mapCatalog?.attribution?.text ?? CreditsView.mapAttribution)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
                 }
             }
         }
         .background(Theme.surface)
         .sheet(isPresented: $showCredits) { CreditsView() }
+        .sheet(isPresented: $showMapData) { mapDataSheet }
         .sheet(isPresented: $showSettings, onDismiss: settingsDismissed) {
             SettingsView(incomingP12: incomingP12)
         }
@@ -163,43 +172,47 @@ struct ContentView: View {
         .task(id: routeRequest) { await loadRoute() }
         .task(id: solarRequest) { [request = solarRequest] in await loadSolar(request) }
         .task(id: groundRequest) { [request = groundRequest] in await loadGround(request) }
-        .onChange(of: mode) { _, value in if value != .view3d { lastRouteMode = value } }
-        .onChange(of: start?.id) { _, _ in clearExplore() }
-        .onChange(of: exploreMode) { _, _ in clearExplore() }
-        .onChange(of: exploreDistance) { _, _ in clearExplore() }
+        .onChange(of: mode) { previous, value in
+            if value != .view3d { lastRouteMode = value }
+            if previous == .course, exploreLoading { clearExplore() }
+            if value == .course { startExploreIfReady() }
+        }
+        .onChange(of: location.coordinate != nil) { _, available in
+            if available { startExploreIfReady() }
+        }
     }
 
     private var topBar: some View {
-        VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                if mode == .view3d {
-                    Spacer(minLength: 0)
-                } else {
+                switch mode {
+                case .pair:
                     VStack(spacing: 0) {
                         locationRow(start?.name ?? (origin == nil ? "出発地を選ぶ" : "現在地"),
                                     icon: "location", label: "出発地を選ぶ", target: .start)
-                        if mode == .pair {
-                            Divider().padding(.leading, 44)
-                            locationRow(destination?.name ?? "行き先を検索",
-                                        icon: "magnifyingglass", label: "行き先を検索", target: .destination)
-                        }
+                        PanelDivider(inset: 44)
+                        locationRow(destination?.name ?? "行き先を検索",
+                                    icon: "magnifyingglass", label: "行き先を検索", target: .destination)
                     }
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
+                    .floatingPanel()
+                case .course:
+                    HStack(spacing: 10) {
+                        Image(systemName: "location").foregroundStyle(Theme.routeBlue).frame(width: 20)
+                        Text("現在地から").foregroundStyle(Theme.ink)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: Theme.tapSide)
+                    .floatingPanel()
+                case .view3d:
+                    Spacer(minLength: 0)
                 }
-                VStack(spacing: 8) {
-                    mapButton("設定", icon: "gearshape") { showSettings = true }
-                    mapButton("出典とクレジット", icon: "info.circle") { showCredits = true }
-                }
+                utilityButtons
             }
-            if mode == .course, let course {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(course.name).font(.subheadline.bold())
-                    Text(courseSummary(course)).font(.footnote)
-                }
-                .padding(10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            switch mode {
+            case .pair: pairResult
+            case .course: courseResult
+            case .view3d: EmptyView()
             }
         }
         .padding(.horizontal, 16)
@@ -215,7 +228,7 @@ struct ContentView: View {
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.inkSecondary)
             }
             .padding(.horizontal, 14)
-            .frame(minHeight: 48)
+            .frame(minHeight: Theme.tapSide)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -223,53 +236,51 @@ struct ContentView: View {
         .accessibilityValue(text)
     }
 
+    private var utilityButtons: some View {
+        VStack(spacing: 0) {
+            mapButton("設定", icon: "gearshape") { showSettings = true }
+            PanelDivider(inset: 10).padding(.trailing, 10)
+            mapButton("出典とクレジット", icon: "info.circle") { showCredits = true }
+            if mode != .view3d {
+                PanelDivider(inset: 10).padding(.trailing, 10)
+                mapButton("地図データ", icon: "square.3.layers.3d") { showMapData = true }
+            }
+        }
+        .frame(width: Theme.tapSide)
+        .floatingPanel()
+    }
+
     private func mapButton(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.title3)
                 .foregroundStyle(Theme.ink)
-                .frame(width: 44, height: 44)
-                .background(.regularMaterial, in: Circle())
-                .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                .frame(width: Theme.tapSide, height: Theme.tapSide)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    private var bottomPanel: some View {
-        VStack(spacing: 8) {
-            if mode == .course, let course {
-                SpotCardsView(course: course, selectedIndex: $selectedSpot, onOpen: { showingSpot = true })
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                if mode == .pair { pairPanel } else { explorePanel }
-                snapshotControl
-                if let basemapError {
-                    Text("地図を取得できません（\(basemapError)）").font(.caption2)
-                }
-                Text(mapCatalog?.attribution?.text ?? CreditsView.mapAttribution)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Theme.surface.ignoresSafeArea(edges: .bottom))
-        }
+    private func resultCard<Card: View>(@ViewBuilder _ content: () -> Card) -> some View {
+        VStack(alignment: .leading, spacing: 6, content: content)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .floatingPanel(radius: 12)
     }
 
-    private var pairPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if routeLoading {
-                ProgressView("経路をしらべています…")
-            } else if let routeError {
-                Text(routeError).font(.footnote)
-            } else if let comparison {
+    @ViewBuilder
+    private var pairResult: some View {
+        if routeLoading {
+            resultCard { ProgressView("経路をしらべています…") }
+        } else if let routeError {
+            resultCard { Text(routeError).font(.footnote) }
+        } else if let comparison {
+            resultCard {
                 Text(comparison.headline)
                     .font(.headline.bold())
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.routeBlue, in: RoundedRectangle(cornerRadius: 9))
+                    .foregroundStyle(Theme.routeBlue)
                 if let shortest = comparison.shortest { legLine("最短", shortest, color: .gray) }
                 if let shade = comparison.shade { legLine("日陰", shade, color: Theme.routeBlue) }
                 if let note = comparison.note { Text(note).font(.footnote) }
@@ -308,31 +319,53 @@ struct ContentView: View {
             .foregroundStyle(Theme.inkSecondary)
     }
 
-    private var explorePanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("距離 \(Int(exploreDistance))m").font(.subheadline)
-                Spacer()
-                Picker("散歩の形", selection: $exploreMode) {
-                    ForEach(RegionalAPI.ExploreMode.allCases) { entry in Text(entry.label).tag(entry) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 175)
-                .accessibilityLabel("散歩の形")
-            }
-            Slider(value: $exploreDistance, in: 300...5000, step: 100)
-                .accessibilityLabel("散歩の距離")
+    private var courseResult: some View {
+        resultCard {
             if exploreLoading {
-                HStack {
-                    ProgressView(exploreJobStatus?.message ?? "散歩の経路を取得中…")
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(exploreJobStatus?.message ?? "日陰の散歩をつくっています…")
+                        .accessibilityIdentifier("walk-status")
                     Spacer()
-                    Button("キャンセル", action: clearExplore)
+                    Button("キャンセル") {
+                        clearExplore()
+                        exploreCancelled = true
+                    }
                 }
+            } else if let course {
+                Text(course.name).font(.subheadline.bold())
+                Text(courseSummary(course)).font(.footnote)
+                Button("経由地") { showingSpot = true }
+            } else if exploreError != nil || exploreCancelled {
+                Text(exploreError ?? "散歩の検索をキャンセルしました")
+                    .accessibilityIdentifier("walk-status")
+                Button("もう一度探す", action: requestExplore)
+                    .disabled(location.coordinate == nil)
+            } else if location.authorizationStatus == .denied || location.authorizationStatus == .restricted {
+                Text("散歩を探すには設定で位置情報を許可してください")
+                    .accessibilityIdentifier("walk-status")
             } else {
-                Button("この距離で散歩を作る", action: requestExplore)
-                    .buttonStyle(.borderedProminent)
+                Text("現在地を取得しています…")
+                    .accessibilityIdentifier("walk-status")
             }
-            if let exploreError { Text(exploreError).font(.footnote) }
+        }
+        .font(.footnote)
+        .foregroundStyle(Theme.ink)
+    }
+
+    private var mapDataSheet: some View {
+        NavigationStack {
+            Form {
+                Section("地図の表示") { snapshotControl }
+                if let basemapError {
+                    Text("地図を取得できません（\(basemapError)）").font(.footnote)
+                }
+            }
+            .navigationTitle("地図データ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { showMapData = false } }
+            }
         }
     }
 
@@ -387,6 +420,7 @@ struct ContentView: View {
         groundTextures = []
         groundStatus = nil
         apiRevision = revision
+        startExploreIfReady()
     }
 
     private func loadSnapshots() async {
@@ -539,19 +573,22 @@ struct ContentView: View {
         exploreJobStatus = nil
         exploreLoading = false
         exploreError = nil
+        exploreCancelled = false
         course = nil
         selectedSpot = 0
         showingSpot = false
     }
 
+    private func startExploreIfReady() {
+        guard mode == .course, course == nil, !exploreLoading, exploreError == nil, !exploreCancelled,
+              location.coordinate != nil else { return }
+        requestExplore()
+    }
+
     private func requestExplore() {
+        guard let origin = location.coordinate else { return }
         clearExplore()
-        guard let origin else {
-            exploreError = "出発地を選んでください"
-            return
-        }
-        let distance = Int(exploreDistance)
-        let mode = exploreMode
+        let mode: RegionalAPI.ExploreMode = .loop
         exploreLoading = true
         exploreTask = Task {
             defer {
@@ -562,15 +599,15 @@ struct ContentView: View {
                 }
             }
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: distance, mode: mode) { status in
+                let route = try await RegionalAPI.explore(from: origin, distanceM: 1500, mode: mode) { status in
                     if !Task.isCancelled { exploreJobStatus = status }
                 }
                 try Task.checkCancellation()
                 course = try Course(route: route, mode: mode)
             } catch {
                 if !Task.isCancelled {
-                    if mode == .loop, (error as? RegionalAPI.Failure)?.code == "route_search_limit" {
-                        exploreError = "この条件では周回探索の上限に達しました。距離や出発地を調整してください。"
+                    if (error as? RegionalAPI.Failure)?.code == "route_search_limit" {
+                        exploreError = "現在地付近で周回ルートを見つけられませんでした。"
                     } else {
                         exploreError = RegionalAPI.message(for: error)
                     }

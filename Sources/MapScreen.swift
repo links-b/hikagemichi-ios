@@ -144,7 +144,7 @@ struct MapScreen: UIViewRepresentable {
                     }
                     let rect = MKMapRect(x: minX, y: minY,
                                          width: max(maxX - minX, 1), height: max(maxY - minY, 1))
-                    map.setVisibleMapRect(rect, edgePadding: .init(top: 150, left: 48, bottom: 330, right: 48),
+                    map.setVisibleMapRect(rect, edgePadding: .init(top: 235, left: 48, bottom: 105, right: 80),
                                           animated: true)
                 }
             }
@@ -165,7 +165,7 @@ struct MapScreen: UIViewRepresentable {
                 var coords = course.coordinates
                 if coords.count >= 2, c.zoomedCourseID != course.id {
                     let rect = MKPolyline(coordinates: &coords, count: coords.count).boundingMapRect
-                    map.setVisibleMapRect(rect, edgePadding: .init(top: 150, left: 48, bottom: 340, right: 48),
+                    map.setVisibleMapRect(rect, edgePadding: .init(top: 160, left: 48, bottom: 105, right: 80),
                                           animated: true)
                     c.zoomedCourseID = course.id
                 }

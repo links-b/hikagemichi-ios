@@ -7,6 +7,7 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     static let venue = CLLocationCoordinate2D(latitude: 35.6626, longitude: 139.7414)
 
     @Published private(set) var coordinate: CLLocationCoordinate2D?
+    @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
 
     private let manager = CLLocationManager()
 
@@ -31,7 +32,8 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
-        switch m.authorizationStatus {
+        authorizationStatus = m.authorizationStatus
+        switch authorizationStatus {
         case .authorizedAlways, .authorizedWhenInUse:
             m.startUpdatingLocation()
         case .notDetermined, .denied, .restricted:
