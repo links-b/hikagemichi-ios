@@ -1,10 +1,74 @@
+import CoreLocation
 import Foundation
 import SceneKit
 import UIKit
 
+enum Scene3DTile {
+    case plateau(RegionalAPI.PlateauCatalog.Tile, RegionalAPI.MeshLOD)
+    case baked(RegionalAPI.LightingCatalog.Tile, slot: String)
+
+    var id: String {
+        switch self {
+        case let .plateau(tile, _): return tile.id
+        case let .baked(tile, _): return tile.tile
+        }
+    }
+
+    var bounds: [Double]? {
+        switch self {
+        case let .plateau(tile, _): return tile.bounds
+        case let .baked(tile, _): return tile.bounds
+        }
+    }
+
+    var cacheKey: String? {
+        switch self {
+        case let .plateau(tile, lod):
+            guard let etag = tile.lods?[lod.rawValue]?.etag else { return nil }
+            return "plateau:\(tile.id):\(lod.rawValue):\(etag)"
+        case let .baked(tile, slot):
+            guard let atlas = tile.atlas,
+                  let building = tile.surfaces?.building?.textures?["png"]?.revision,
+                  let ground = tile.surfaces?.ground?.textures?["png"]?.revision else { return nil }
+            let buildingMesh = tile.surfaces?.building?.mesh?.etag ?? ""
+            let groundMesh = tile.surfaces?.ground?.mesh?.etag ?? ""
+            return "baked:\(slot):\(tile.tile):\(atlas):\(buildingMesh):\(groundMesh):\(building):\(ground)"
+        }
+    }
+
+    var cacheCost: Int {
+        switch self {
+        case let .plateau(tile, lod):
+            return max(tile.lods?[lod.rawValue]?.decoded_bytes ?? 0, 1_048_576)
+        case let .baked(tile, _):
+            return [tile.surfaces?.building, tile.surfaces?.ground].reduce(0) { cost, surface in
+                guard let texture = surface?.textures?["png"], let width = texture.width, let height = texture.height,
+                      (1...8192).contains(width), (1...8192).contains(height) else { return cost + 8_388_608 }
+                return cost + (width * height * 4) + 1_048_576
+            }
+        }
+    }
+
+    func distance(to focus: CLLocationCoordinate2D) -> Double {
+        guard let bounds, bounds.count == 4 else { return .infinity }
+        let longitude = focus.longitude, latitude = focus.latitude
+        let dx = (bounds[0] + bounds[2]) / 2 - longitude, dy = (bounds[1] + bounds[3]) / 2 - latitude
+        return hypot(dx * cos(latitude * .pi / 180), dy)
+    }
+
+    func load(frame: Scene3DFrame, budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
+        switch self {
+        case let .plateau(tile, lod):
+            return try await Scene3DRemoteMesh.load(tile, lod: lod, frame: frame, budget: budget, revision: revision)
+        case let .baked(tile, slot):
+            return try await Scene3DBakedLighting.load(tile, slot: slot, frame: frame, budget: budget, revision: revision)
+        }
+    }
+}
+
 /// PLATEAU の地物と素材を含む USDZ のシーン階層を読み込む。
 enum Scene3DRemoteMesh {
-    static func load(bbox: RegionalAPI.BBox, frame: Scene3DFrame) async throws -> (node: SCNNode, tiles: Int) {
+    static func catalog(bbox: RegionalAPI.BBox) async throws -> [RegionalAPI.PlateauCatalog.Tile] {
         let catalog = try await RegionalAPI.plateauTiles(bbox: bbox)
         guard catalog.mesh_format?.lowercased() == "usdz", catalog.unit == "m",
               catalog.axis_order == ["east", "up", "south"],
@@ -15,29 +79,31 @@ enum Scene3DRemoteMesh {
             throw RegionalAPI.Failure.unsupported("この範囲に PLATEAU タイルがありません")
         }
 
-        let root = SCNNode()
-        root.name = "PLATEAU USDZ"
-        // タイルの取得を順に行い、範囲内のすべてを読めてからシーンを切り替える。
-        for tile in catalog.tiles {
-            try Task.checkCancellation()
-            guard let origin = tile.origin_world_m, origin.count == 2, origin.allSatisfy(\.isFinite) else {
-                throw RegionalAPI.Failure.malformed("タイル \(tile.id) の配置座標がありません")
-            }
-            let data = try await RegionalAPI.plateauMesh(tile: tile.id)
-            try Task.checkCancellation()
-            let node = SCNNode()
-            node.name = tile.id
-            node.position = frame.placement(east: origin[0], south: origin[1])
-            let mesh = try decode(data)
-            mesh.enumerateChildNodes { child, _ in
-                for material in child.geometry?.materials ?? [] {
-                    material.lightingModel = .constant
-                }
-            }
-            node.addChildNode(mesh)
-            root.addChildNode(node)
+        return catalog.tiles
+    }
+
+    static func load(_ tile: RegionalAPI.PlateauCatalog.Tile, lod: RegionalAPI.MeshLOD,
+                     frame: Scene3DFrame, budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
+        guard let origin = tile.origin_world_m, origin.count == 2, origin.allSatisfy(\.isFinite) else {
+            throw RegionalAPI.Failure.malformed("タイル \(tile.id) の配置座標がありません")
         }
-        return (root, catalog.tiles.count)
+        // Overview is served by Lambda and is paced separately from its EC2 credit cost.
+        let data = try await budget.fetch(cost: lod == .overview ? 2 : 8, revision: revision) {
+            try await RegionalAPI.plateauMesh(tile: tile.id, lod: lod, expectedETag: tile.lods?[lod.rawValue]?.etag)
+        }
+        try Task.checkCancellation()
+        let node = SCNNode()
+        node.name = tile.id
+        node.position = frame.placement(east: origin[0], south: origin[1])
+        let mesh = try decode(data)
+        mesh.enumerateChildNodes { child, _ in
+            child.castsShadow = false
+            for material in child.geometry?.materials ?? [] {
+                material.lightingModel = .constant
+            }
+        }
+        node.addChildNode(mesh)
+        return node
     }
 
     fileprivate static func decode(_ data: Data) throws -> SCNNode {
@@ -63,9 +129,6 @@ enum Scene3DRemoteMesh {
 }
 
 enum Scene3DBakedLighting {
-    // 1タイルで4アセット × 8クレジット。証明書ごとの補充は毎秒2クレジット。
-    static let tileRefillInterval: Duration = .seconds(16)
-
     static func catalog(slot: String, bbox: RegionalAPI.BBox) async throws -> [RegionalAPI.LightingCatalog.Tile] {
         let catalog = try await RegionalAPI.lightingTiles(slot: slot, bbox: bbox)
         guard catalog.slot == slot, catalog.mesh_format?.lowercased() == "usdz",
@@ -76,16 +139,11 @@ enum Scene3DBakedLighting {
         guard !tiles.isEmpty else {
             throw RegionalAPI.Failure.unsupported("この範囲にベイク済み照明はありません")
         }
-        let longitude = (bbox.west + bbox.east) / 2
-        let latitude = (bbox.south + bbox.north) / 2
-        func distance(_ tile: RegionalAPI.LightingCatalog.Tile) -> Double {
-            guard let bounds = tile.bounds, bounds.count == 4 else { return .infinity }
-            return hypot((bounds[0] + bounds[2]) / 2 - longitude, (bounds[1] + bounds[3]) / 2 - latitude)
-        }
-        return tiles.sorted { distance($0) < distance($1) }
+        return tiles
     }
 
-    static func load(_ tile: RegionalAPI.LightingCatalog.Tile, slot: String, frame: Scene3DFrame) async throws -> SCNNode {
+    static func load(_ tile: RegionalAPI.LightingCatalog.Tile, slot: String, frame: Scene3DFrame,
+                     budget: RegionalAssetBudget, revision: UUID) async throws -> SCNNode {
         guard let atlas = tile.atlas, let origin = tile.origin_world_m, origin.count == 2,
               origin.allSatisfy(\.isFinite), tile.world_crs == "tokyo-local-mercator-v1",
               tile.axes == ["east", "up", "south"] else {
@@ -100,14 +158,15 @@ enum Scene3DBakedLighting {
         let node = SCNNode()
         node.name = tile.tile
         node.position = frame.placement(east: origin[0], south: origin[1])
-        for (surface, png) in [(RegionalAPI.LightingSurface.building, buildingPNG), (.ground, groundPNG)] {
+        for (surface, png, meshTag) in [(RegionalAPI.LightingSurface.building, buildingPNG, building.mesh?.etag),
+                                       (.ground, groundPNG, ground.mesh?.etag)] {
             try Task.checkCancellation()
-            let mesh = try await fetchAfterRateLimit {
-                try await RegionalAPI.lightingMesh(tile: tile.tile, surface: surface, atlas: atlas)
+            let mesh = try await budget.fetch(revision: revision) {
+                try await RegionalAPI.lightingMesh(tile: tile.tile, surface: surface, atlas: atlas, expectedETag: meshTag)
             }
-            let texture = try await fetchAfterRateLimit {
+            let texture = try await budget.fetch(revision: revision) {
                 try await RegionalAPI.lightingTexture(slot: slot, tile: tile.tile, surface: surface,
-                                                      format: .png, revision: png.revision)
+                                                      format: .png, revision: png.revision, expectedETag: png.etag)
             }
             guard texture.atlas == atlas else {
                 throw RegionalAPI.Failure.malformed("照明テクスチャの atlas が目録と一致しません")
@@ -135,12 +194,4 @@ enum Scene3DBakedLighting {
         return node
     }
 
-    private static func fetchAfterRateLimit<Value>(_ fetch: () async throws -> Value) async throws -> Value {
-        do {
-            return try await fetch()
-        } catch let failure as RegionalAPI.Failure where failure.status == 429 {
-            try await Task.sleep(for: tileRefillInterval)
-            return try await fetch()
-        }
-    }
 }

@@ -212,7 +212,9 @@ enum RegionalAPI {
             // 本文は普通のエラーだけ JSON。エッジの拒否は形が違うので、読めなくても落ちない。
             let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
 
-            let retriable = (http.statusCode == 429 || http.statusCode == 503)
+            // Expensive requests may already have spent credits before this error.
+            // Their callers wait for a refill instead of immediately spending again.
+            let retriable = (http.statusCode == 429 && code != "request_budget_exhausted") || http.statusCode == 503
             if retriable, attempt < maxAttempts {
                 let after = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
                 // Retry-After が無ければ 0.4s → 0.8s の指数、どちらにもジッタを足す
@@ -723,7 +725,8 @@ enum RegionalAPI {
     /// 1点から散歩を作る。`distance_m` は 100〜5000 の整数。
     /// `seed` を控えておけば同じ散歩をもう一度出せる。
     static func explore(from: CLLocationCoordinate2D, distanceM: Int,
-                        mode: ExploreMode = .one_way, seed: UInt32? = nil) async throws -> WalkingRoute {
+                        mode: ExploreMode = .one_way, seed: UInt32? = nil,
+                        onProgress: (@MainActor (ExploreJobStatus) -> Void)? = nil) async throws -> WalkingRoute {
         guard (100...5000).contains(distanceM) else {
             throw Failure.unsupported("距離は 100〜5000m です")
         }
@@ -734,6 +737,7 @@ enum RegionalAPI {
             URLQueryItem(name: "mode", value: mode.rawValue),
         ]
         if let seed { items.append(URLQueryItem(name: "seed", value: String(seed))) }
+        if mode == .loop { return try await runLoopJob(items: items, onProgress: onProgress) }
         return try await getJSON(WalkingRoute.self, path: "/v1/routes/walking/explore", items: items,
                                  timeout: slowTimeout)
     }

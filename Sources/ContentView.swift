@@ -20,6 +20,10 @@ struct ContentView: View {
     @State private var solarOverlay: RegionalSolarOverlay?
     @State private var solarWindow: RegionalSolarOverlay.Window?
     @State private var solarStatus: String?
+    @State private var showsGroundTextures = true
+    @State private var groundViewport: RegionalGroundTexture.Viewport?
+    @State private var groundTextures: [RegionalGroundTexture] = []
+    @State private var groundStatus: String?
     @State private var comparison: RouteComparison?
     @State private var routeError: String?
     @State private var routeLoading = false
@@ -30,6 +34,7 @@ struct ContentView: View {
     @State private var exploreTask: Task<Void, Never>?
     @State private var exploreError: String?
     @State private var exploreLoading = false
+    @State private var exploreJobStatus: RegionalAPI.ExploreJobStatus?
 
     private enum Mode: String, CaseIterable, Identifiable {
         case pair, course, view3d
@@ -55,6 +60,20 @@ struct ContentView: View {
         let window: RegionalSolarOverlay.Window
     }
 
+    private struct GroundRequest: Hashable {
+        let revision: UUID
+        let viewport: RegionalGroundTexture.Viewport
+    }
+
+    private var prioritizesInteraction: Bool {
+        searchTarget != nil || showSettings || showCredits || routeLoading || exploreLoading
+    }
+
+    private var groundRequest: GroundRequest? {
+        guard mode != .view3d, showsGroundTextures, !prioritizesInteraction, let groundViewport else { return nil }
+        return GroundRequest(revision: apiRevision, viewport: groundViewport)
+    }
+
     private var origin: CLLocationCoordinate2D? { start?.coordinate ?? location.coordinate }
     private var originKey: String? { origin.map { "\($0.latitude),\($0.longitude)" } }
     private var routeRequest: String? {
@@ -63,7 +82,7 @@ struct ContentView: View {
     }
 
     private var solarRequest: SolarRequest? {
-        guard mode != .view3d, let slot, let solarWindow else { return nil }
+        guard mode != .view3d, !showsGroundTextures, let slot, let solarWindow else { return nil }
         return SolarRequest(revision: apiRevision, slot: slot, window: solarWindow)
     }
 
@@ -77,10 +96,15 @@ struct ContentView: View {
                 .id(apiRevision)
             } else {
                 MapScreen(course: mode == .course ? course : nil,
-                          field: solarOverlay, catalog: mapCatalog,
+                          field: showsGroundTextures ? nil : solarOverlay,
+                          groundTextures: showsGroundTextures ? groundTextures : [],
+                          catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
                           selectedIndex: $selectedSpot,
-                          onVisibleRectChange: { solarWindow = RegionalSolarOverlay.Window(rect: $0) },
+                          onVisibleRectChange: { rect in
+                              solarWindow = RegionalSolarOverlay.Window(rect: rect)
+                              groundViewport = RegionalGroundTexture.Viewport(rect: rect)
+                          },
                           onBasemapError: { basemapError = RegionalAPI.message(for: $0) })
                     .id(apiRevision)
                     .ignoresSafeArea()
@@ -109,9 +133,10 @@ struct ContentView: View {
             _ = await (environment, basemap)
         }
         .task(id: routeRequest) { await loadRoute() }
-        .task(id: solarRequest) { await loadSolar(solarRequest) }
+        .task(id: solarRequest) { [request = solarRequest] in await loadSolar(request) }
+        .task(id: groundRequest) { [request = groundRequest] in await loadGround(request) }
         .onChange(of: mode) { _, value in if value != .view3d { lastRouteMode = value } }
-        .onChange(of: originKey) { _, _ in clearExplore() }
+        .onChange(of: start?.id) { _, _ in clearExplore() }
         .onChange(of: exploreMode) { _, _ in clearExplore() }
         .onChange(of: exploreDistance) { _, _ in clearExplore() }
     }
@@ -262,9 +287,16 @@ struct ContentView: View {
             }
             Slider(value: $exploreDistance, in: 300...5000, step: 100)
                 .accessibilityLabel("散歩の距離")
-            Button(exploreLoading ? "散歩の経路を取得中…" : "この距離で散歩を作る", action: requestExplore)
-                .buttonStyle(.borderedProminent)
-                .disabled(exploreLoading)
+            if exploreLoading {
+                HStack {
+                    ProgressView(exploreJobStatus?.message ?? "散歩の経路を取得中…")
+                    Spacer()
+                    Button("キャンセル", action: clearExplore)
+                }
+            } else {
+                Button("この距離で散歩を作る", action: requestExplore)
+                    .buttonStyle(.borderedProminent)
+            }
             if let exploreError { Text(exploreError).font(.footnote) }
         }
     }
@@ -282,7 +314,14 @@ struct ContentView: View {
             } else if let snapshotError {
                 Text("日射データを取得できません（\(snapshotError)）").font(.caption2)
             }
-            if let solarStatus { Text(solarStatus).font(.caption2) }
+            Toggle("ベイク済み地面テクスチャ", isOn: $showsGroundTextures)
+                .font(.caption)
+                .controlSize(.small)
+            if showsGroundTextures, let groundStatus {
+                Text(groundStatus).font(.caption2)
+            } else if !showsGroundTextures, let solarStatus {
+                Text(solarStatus).font(.caption2)
+            }
         }
         .foregroundStyle(Theme.inkSecondary)
     }
@@ -309,6 +348,8 @@ struct ContentView: View {
         basemapError = nil
         solarOverlay = nil
         solarStatus = nil
+        groundTextures = []
+        groundStatus = nil
         apiRevision = revision
     }
 
@@ -351,6 +392,72 @@ struct ContentView: View {
         }
     }
 
+    private func loadGround(_ request: GroundRequest?) async {
+        guard !Task.isCancelled else { return }
+        guard let request else {
+            if !showsGroundTextures || mode == .view3d || groundViewport == nil {
+                groundStatus = nil
+                groundTextures = []
+            }
+            return
+        }
+        groundTextures.removeAll { !$0.boundingMapRect.intersects(request.viewport.rect) }
+        groundStatus = "地面テクスチャの公開データを確認中…"
+        do {
+            try await Task.sleep(for: .milliseconds(350))
+            guard let slot = try await RegionalAPI.lightingSlots().slots_utc.first else {
+                throw RegionalAPI.Failure.unsupported("公開された照明スロットがありません")
+            }
+            if try await loadGroundTiles(slot: slot, request: request, revalidate: true) {
+                _ = try await loadGroundTiles(slot: slot, request: request, revalidate: false)
+            }
+        } catch {
+            if !Task.isCancelled {
+                groundTextures = []
+                groundStatus = "地面テクスチャを取得できません（\(RegionalAPI.message(for: error))）"
+            }
+        }
+    }
+
+    /// 版が公開中に入れ替わった時だけ、同じスロットの目録を取り直す。
+    private func loadGroundTiles(slot: String, request: GroundRequest,
+                                 revalidate: Bool) async throws -> Bool {
+        let assets = try await RegionalGroundTexture.catalog(slot: slot, viewport: request.viewport)
+        try Task.checkCancellation()
+        guard !assets.isEmpty else {
+            throw RegionalAPI.Failure.unsupported("表示範囲に地面テクスチャはありません")
+        }
+        let keys = Set(assets.map(\.key))
+        let images = Set(keys.map(\.image))
+        groundTextures.removeAll { !images.contains($0.key.image) }
+        let existing = Set(groundTextures.map(\.key)).intersection(keys)
+        let label = RegionalAPI.slotLabel(slot)
+        var loaded = existing.count
+        groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
+        var firstError: Error?
+        for asset in assets where !existing.contains(asset.key) {
+            do {
+                try Task.checkCancellation()
+                let texture = try await RegionalGroundTexture.load(asset, revision: request.revision)
+                try Task.checkCancellation()
+                groundTextures.removeAll { $0.key.image == texture.key.image }
+                groundTextures.append(texture)
+                loaded += 1
+                groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
+            } catch {
+                try Task.checkCancellation()
+                if revalidate, (error as? RegionalAPI.Failure)?.code == "lighting_texture_revision_not_found" {
+                    return true
+                }
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError {
+            groundStatus = "地面テクスチャ \(loaded)/\(keys.count)タイル・\(RegionalAPI.message(for: firstError))"
+        }
+        return false
+    }
+
     private func loadRoute() async {
         guard mode == .pair else {
             routeLoading = false
@@ -379,6 +486,8 @@ struct ContentView: View {
 
     private func clearExplore() {
         exploreTask?.cancel()
+        exploreTask = nil
+        exploreJobStatus = nil
         exploreLoading = false
         exploreError = nil
         course = nil
@@ -395,13 +504,27 @@ struct ContentView: View {
         let mode = exploreMode
         exploreLoading = true
         exploreTask = Task {
-            defer { if !Task.isCancelled { exploreLoading = false } }
+            defer {
+                if !Task.isCancelled {
+                    exploreTask = nil
+                    exploreLoading = false
+                    exploreJobStatus = nil
+                }
+            }
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: distance, mode: mode)
+                let route = try await RegionalAPI.explore(from: origin, distanceM: distance, mode: mode) { status in
+                    if !Task.isCancelled { exploreJobStatus = status }
+                }
                 try Task.checkCancellation()
                 course = try Course(route: route, mode: mode)
             } catch {
-                if !Task.isCancelled { exploreError = RegionalAPI.message(for: error) }
+                if !Task.isCancelled {
+                    if mode == .loop, (error as? RegionalAPI.Failure)?.code == "route_search_limit" {
+                        exploreError = "この条件では周回探索の上限に達しました。距離や出発地を調整してください。"
+                    } else {
+                        exploreError = RegionalAPI.message(for: error)
+                    }
+                }
             }
         }
     }

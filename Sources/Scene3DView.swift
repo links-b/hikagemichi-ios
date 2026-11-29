@@ -142,15 +142,34 @@ private final class Scene3DCoordinator {
     private let status: Scene3DStatus
     private let scene = SCNScene()
     private let assets = SCNNode()
+    private let budget = RegionalAssetBudget.shared
+    private let detachedTiles = NSCache<NSString, SCNNode>()
+    private weak var view: SCNView?
+    private var viewportObserver: Timer?
+    private var viewport: Scene3DViewport?
     private var activeRequest: Scene3DRequest?
     private var load: Task<Void, Never>?
+    private var loadedTiles: [String: LoadedTile] = [:]
+    private var lightingSlots: [String]?
     private var routeNode: SCNNode?
     private var currentRoute: Scene3DRoute?
+
+    private struct LoadedTile {
+        let tile: Scene3DTile
+        let node: SCNNode
+    }
+
+    private struct TileResult {
+        let tile: Scene3DTile
+        let result: Result<SCNNode, Error>
+    }
 
     init(center: CLLocationCoordinate2D, radiusMeters: Double, status: Scene3DStatus) {
         frame = Scene3DFrame(center: center)
         self.radiusMeters = radiusMeters
         self.status = status
+        detachedTiles.countLimit = 20
+        detachedTiles.totalCostLimit = 48 * 1_048_576
     }
 
     func attach(to view: SCNView) {
@@ -175,78 +194,187 @@ private final class Scene3DCoordinator {
         view.scene = scene
         view.pointOfView = cameraNode
         view.allowsCameraControl = true
+        view.autoenablesDefaultLighting = false
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.inertiaEnabled = true
         view.defaultCameraController.target = SCNVector3Zero
         view.antialiasingMode = .multisampling2X
+
+        self.view = view
+        let observer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.observeViewport() }
+        }
+        viewportObserver = observer
+        RunLoop.main.add(observer, forMode: .common)
     }
 
     func setRequest(_ request: Scene3DRequest) {
         guard activeRequest != request else { return }
+        if activeRequest?.mode != request.mode || activeRequest?.slot != request.slot {
+            discardTiles()
+        }
+        if activeRequest?.mode != request.mode || activeRequest?.retry != request.retry {
+            lightingSlots = nil
+        }
         activeRequest = request
-        cancelLoad()
-        assets.childNodes.forEach { $0.removeFromParentNode() }
+        scheduleLoad(debounce: false)
+    }
 
-        load = Task { [weak self, frame, radiusMeters] in
+    private func observeViewport() {
+        guard let view, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let next = Scene3DViewport(view: view)
+        let changed = next != viewport
+        viewport = next
+        if changed { scheduleLoad(debounce: true) }
+    }
+
+    private func scheduleLoad(debounce: Bool) {
+        let previous = load
+        previous?.cancel()
+        guard let request = activeRequest else { return }
+        let viewport = self.viewport
+        load = Task { [weak self] in
+            // Drain the previous group before starting new tile workers.
+            await previous?.value
             guard let self, !Task.isCancelled else { return }
-            self.status.summary = "チームAPIから3Dデータを読み込み中…"
-            self.status.issue = nil
-            self.status.canRetry = false
             do {
-                let bounds = frame.bounds(radiusMeters: radiusMeters)
-                switch request.mode {
-                case .plateau:
-                    let result = try await Scene3DRemoteMesh.load(bbox: bounds, frame: frame)
-                    try Task.checkCancellation()
-                    self.assets.addChildNode(result.node)
-                    self.status.summary = "チームAPI USDZ・\(result.tiles)タイル"
-                case .baked:
-                    try await self.loadBakedLighting(slot: request.slot, bounds: bounds)
+                if debounce { try await Task.sleep(for: .milliseconds(350)) }
+                guard let viewport else {
+                    self.discardTiles()
+                    self.status.summary = "カメラの表示範囲を確認中…"
+                    self.status.issue = nil
+                    self.status.canRetry = false
+                    return
                 }
+                try await self.loadViewport(viewport, request: request)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.status.summary = "チームAPIの3Dデータを表示できません"
+                self.status.summary = self.loadedTiles.isEmpty
+                    ? "チームAPIの3Dデータを表示できません"
+                    : "表示範囲の更新ができません（\(self.loadedTiles.count)タイル読み込み済み）"
                 self.status.issue = Self.description(error)
                 self.status.canRetry = true
             }
         }
     }
 
-    private func loadBakedLighting(slot requested: String?, bounds: RegionalAPI.BBox) async throws {
-        let slots = try await RegionalAPI.lightingSlots().slots_utc
-        try Task.checkCancellation()
-        status.availableSlots = slots
-        guard let slot = requested ?? slots.first, slots.contains(slot) else {
-            throw RegionalAPI.Failure.unsupported("選択した照明は公開スロットにありません")
-        }
-
-        let tiles = try await Scene3DBakedLighting.catalog(slot: slot, bbox: bounds)
-        try Task.checkCancellation()
-        let time = Scene3DSlotFormatter.label(slot)
-        var loaded = 0
-        var firstError: Error?
-        status.summary = "\(time)・0/\(tiles.count)タイル"
-
-        for (index, tile) in tiles.enumerated() {
-            if index > 0 { try await Task.sleep(for: Scene3DBakedLighting.tileRefillInterval) }
-            do {
-                let node = try await Scene3DBakedLighting.load(tile, slot: slot, frame: frame)
-                try Task.checkCancellation()
-                assets.addChildNode(node)
-                loaded += 1
-            } catch {
-                try Task.checkCancellation()
-                if firstError == nil { firstError = error }
+    private func loadViewport(_ viewport: Scene3DViewport, request: Scene3DRequest) async throws {
+        let revision = RegionalAPI.configurationRevision
+        let bounds = frame.bounds(for: viewport)
+        for (id, loaded) in Array(loadedTiles) {
+            if let box = loaded.tile.bounds, box.count == 4,
+               (box[2] < bounds.west || box[0] > bounds.east || box[3] < bounds.south || box[1] > bounds.north) {
+                removeTile(id)
             }
-            status.summary = "\(time)・\(loaded)/\(tiles.count)タイル"
-            if let firstError { status.issue = Self.description(firstError) }
         }
+        status.summary = "表示範囲の3Dデータを読み込み中…"
+        status.issue = nil
+        status.canRetry = false
 
-        if loaded == 0, let firstError { throw firstError }
-        status.canRetry = loaded < tiles.count
+        let tiles: [Scene3DTile]
+        let title: String
+        switch request.mode {
+        case .plateau:
+            let span = max(viewport.east - viewport.west, viewport.south - viewport.north)
+            let lod: RegionalAPI.MeshLOD = span <= 3_000 ? .full : .overview
+            tiles = try await Scene3DRemoteMesh.catalog(bbox: bounds).map { .plateau($0, lod) }
+            title = "チームAPI USDZ"
+        case .baked:
+            let slots: [String]
+            if let lightingSlots {
+                slots = lightingSlots
+            } else {
+                slots = try await RegionalAPI.lightingSlots().slots_utc
+                try Task.checkCancellation()
+                lightingSlots = slots
+                status.availableSlots = slots
+            }
+            guard let slot = request.slot ?? slots.first, slots.contains(slot) else {
+                throw RegionalAPI.Failure.unsupported("選択した照明は公開スロットにありません")
+            }
+            tiles = try await Scene3DBakedLighting.catalog(slot: slot, bbox: bounds).map { .baked($0, slot: slot) }
+            title = Scene3DSlotFormatter.label(slot)
+        }
+        try Task.checkCancellation()
+        guard RegionalAPI.configurationRevision == revision else { throw CancellationError() }
+
+        let wanted = Set(tiles.map(\.id))
+        for id in Array(loadedTiles.keys) where !wanted.contains(id) { removeTile(id) }
+
+        var pending: [Scene3DTile] = []
+        var seen: Set<String> = []
+        let focus = frame.coordinate(x: viewport.focusX, z: viewport.focusZ)
+        for tile in tiles.sorted(by: { $0.distance(to: focus) < $1.distance(to: focus) }) {
+            guard seen.insert(tile.id).inserted else { continue }
+            if let key = tile.cacheKey, loadedTiles[tile.id]?.tile.cacheKey == key { continue }
+            removeTile(tile.id)
+            if let key = tile.cacheKey, let node = detachedTiles.object(forKey: key as NSString) {
+                detachedTiles.removeObject(forKey: key as NSString)
+                attachTile(tile, node: node)
+            } else {
+                pending.append(tile)
+            }
+        }
+        let total = wanted.count
+        status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+
+        var firstError: Error?
+        try await withThrowingTaskGroup(of: TileResult.self) { group in
+            var remaining = pending.makeIterator()
+            for _ in 0..<2 {
+                if let tile = remaining.next() { enqueue(tile, revision: revision, in: &group) }
+            }
+            while let item = try await group.next() {
+                try Task.checkCancellation()
+                switch item.result {
+                case .success(let node): attachTile(item.tile, node: node)
+                case .failure(let error):
+                    if firstError == nil {
+                        firstError = error
+                        status.issue = Self.description(error)
+                    }
+                }
+                status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
+                if let tile = remaining.next() { enqueue(tile, revision: revision, in: &group) }
+            }
+        }
+        if loadedTiles.isEmpty, let firstError { throw firstError }
+        status.canRetry = loadedTiles.count < total
+    }
+
+    private func enqueue(_ tile: Scene3DTile, revision: UUID,
+                         in group: inout ThrowingTaskGroup<TileResult, Error>) {
+        group.addTask { [frame, budget] in
+            do {
+                let node = try await tile.load(frame: frame, budget: budget, revision: revision)
+                return TileResult(tile: tile, result: .success(node))
+            } catch {
+                return TileResult(tile: tile, result: .failure(error))
+            }
+        }
+    }
+
+    private func attachTile(_ tile: Scene3DTile, node: SCNNode) {
+        assets.addChildNode(node)
+        loadedTiles[tile.id] = LoadedTile(tile: tile, node: node)
+    }
+
+    private func removeTile(_ id: String) {
+        guard let loaded = loadedTiles.removeValue(forKey: id) else { return }
+        loaded.node.removeFromParentNode()
+        if let key = loaded.tile.cacheKey {
+            detachedTiles.setObject(loaded.node, forKey: key as NSString, cost: loaded.tile.cacheCost)
+        }
+    }
+
+    private func discardTiles() {
+        for id in Array(loadedTiles.keys) { removeTile(id) }
     }
 
     func cancelLoad() {
+        viewportObserver?.invalidate()
+        viewportObserver = nil
+        view = nil
         load?.cancel()
         load = nil
     }

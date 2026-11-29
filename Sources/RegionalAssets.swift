@@ -112,10 +112,10 @@ extension RegionalAPI {
 
     enum MeshLOD: String { case overview, full }
 
-    static func plateauMesh(tile: String, lod: MeshLOD = .overview) async throws -> Data {
+    static func plateauMesh(tile: String, lod: MeshLOD = .overview, expectedETag: String? = nil) async throws -> Data {
         let items = [URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "lod", value: lod.rawValue)]
-        return try await usdzMesh(path: "/v1/plateau/mesh", items: items)
+        return try await usdzMesh(path: "/v1/plateau/mesh", items: items, expectedETag: expectedETag)
     }
 
     /// 建物の2D輪郭（GeoJSON）。位置は **経度,緯度**。
@@ -222,14 +222,16 @@ extension RegionalAPI {
     enum LightingSurface: String { case building, ground }
 
     /// `atlas` はメッシュとテクスチャが共有する目録の版。
-    static func lightingMesh(tile: String, surface: LightingSurface, atlas: String) async throws -> Data {
+    static func lightingMesh(tile: String, surface: LightingSurface, atlas: String,
+                             expectedETag: String? = nil) async throws -> Data {
         let items = [URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "surface", value: surface.rawValue),
                      URLQueryItem(name: "atlas", value: atlas)]
-        return try await usdzMesh(path: "/v1/lighting/mesh", items: items, atlas: atlas)
+        return try await usdzMesh(path: "/v1/lighting/mesh", items: items, atlas: atlas, expectedETag: expectedETag)
     }
 
-    private static func usdzMesh(path: String, items: [URLQueryItem], atlas: String? = nil) async throws -> Data {
+    private static func usdzMesh(path: String, items: [URLQueryItem], atlas: String? = nil,
+                                 expectedETag: String? = nil) async throws -> Data {
         let query = items + [URLQueryItem(name: "format", value: "usdz")]
         guard let url = url(path: path, items: query) else { throw Failure.unsupported("URL が長すぎます") }
         let (data, http) = try await getRaw(url, timeout: slowTimeout)
@@ -245,7 +247,17 @@ extension RegionalAPI {
         if let atlas, http.value(forHTTPHeaderField: "X-Lighting-Atlas") != atlas {
             throw Failure.malformed("照明メッシュの atlas が目録と一致しません")
         }
+        try validateAssetETag(expectedETag, response: http)
         return data
+    }
+
+    private static func validateAssetETag(_ expected: String?, response: HTTPURLResponse) throws {
+        guard let expected else { return }
+        let quotes = CharacterSet(charactersIn: "\"")
+        let actual = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: quotes)
+        guard actual == expected.trimmingCharacters(in: quotes) else {
+            throw Failure.malformed("アセットの ETag が目録と一致しません")
+        }
     }
 
     enum LightingFormat: String { case ktx2, png }
@@ -261,19 +273,21 @@ extension RegionalAPI {
     /// 焼いたテクスチャ。版が指定されていれば、カタログが示す画像を取得する。
     static func lightingTexture(slot: String, tile: String, surface: LightingSurface,
                                 format: LightingFormat = .ktx2,
-                                revision: String? = nil) async throws -> LightingTexture {
+                                revision: String? = nil, expectedETag: String? = nil) async throws -> LightingTexture {
         var items = [URLQueryItem(name: "slot", value: slot),
                      URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "surface", value: surface.rawValue),
                      URLQueryItem(name: "format", value: format.rawValue)]
         if let revision { items.append(URLQueryItem(name: "revision", value: revision)) }
         guard let u = url(path: "/v1/lighting/texture", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u, timeout: slowTimeout)
+        let cachePolicy: URLRequest.CachePolicy = revision == nil ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+        let (data, http) = try await getRaw(u, timeout: slowTimeout, cachePolicy: cachePolicy)
         let contentType = http.value(forHTTPHeaderField: "Content-Type")?
             .components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
         guard http.statusCode == 200, contentType == "image/\(format.rawValue)", !data.isEmpty else {
             throw Failure.malformed("照明テクスチャの応答が不正です（HTTP \(http.statusCode)、\(contentType ?? "Content-Type 不明")）")
         }
+        try validateAssetETag(expectedETag, response: http)
         return LightingTexture(bytes: data,
                                atlas: http.value(forHTTPHeaderField: "X-Lighting-Atlas"),
                                etag: http.value(forHTTPHeaderField: "ETag"),
