@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <!-- 親アプリは「この App Clip を持っている」ことを宣言する -->
-  <key>com.apple.developer.associated-appclip-app-identifiers</key>
-  <array><string>$(AppIdentifierPrefix)tech.gashin.hikagemichi.Clip</string></array>
-</dict>
-</plist>

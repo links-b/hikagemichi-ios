@@ -9,7 +9,25 @@ final class CourseRepository {
     private(set) var courses: [Course] = []
     /// API から取れた鮮度のよいデータを持っているか
     private(set) var isLive = false
-    private(set) var buildings: [Building] = []
+    /// PLATEAU LOD2 の建物（79,998 棟）。同梱のバイナリから読む。
+    /// 画面に描く影も、日陰率も、これ 1 つから出す（API と別の建物を使わない）。
+    ///
+    /// **main では読まない。** 読み込み 12ms ＋ 空間索引 100ms は、起動直後の
+    /// いちばん混んでいる所に置くと体感に出る。影を作る側（ShadowModel の
+    /// バックグラウンド列）から最初に触られた時に読む。
+    private var _buildingStore: BuildingStore?
+    private var buildingsLoaded = false
+    private let buildingsLock = NSLock()
+    var buildingStore: BuildingStore? {
+        buildingsLock.lock()
+        defer { buildingsLock.unlock() }
+        if !buildingsLoaded {
+            buildingsLoaded = true
+            _buildingStore = BuildingStore.loadBundled()
+            buildingsCount = _buildingStore?.count
+        }
+        return _buildingStore
+    }
     /// 出典の1行（運営の必須要件）と写真ごとのクレジット
     private(set) var attribution: String? = nil
     private(set) var photoCredits: [String: PhotoCredit] = [:]
@@ -19,11 +37,13 @@ final class CourseRepository {
     private init() { loadBundled() }
 
     private func loadBundled() {
+        let t0 = CFAbsoluteTimeGetCurrent()
         let file = Self.decode(CourseFile.self, from: "courses")
         courses = file?.courses ?? []
         attribution = file?.attribution
         photoCredits = file?.photo_credits ?? [:]
-        buildings = Self.decode(BuildingFile.self, from: "buildings")?.buildings ?? []
+        Perf.log(String(format: "courses.json %.1fms (%d本)", (CFAbsoluteTimeGetCurrent() - t0) * 1000, courses.count))
+        buildingsSource = "PLATEAU LOD2 2022 東京23区（同梱）"
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from name: String) -> T? {

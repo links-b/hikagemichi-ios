@@ -10,8 +10,14 @@
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
+  <!-- 手書きの plist なので保険で明示（無いと ITMS-90713 で弾かれる） -->
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>UILaunchScreen</key><dict/>
   <key>UIUserInterfaceStyle</key><string>Light</string>
+  <!-- tf.py の validate_ipa() は device family を見ずに、iPad 4方向か
+       UIRequiresFullScreen のどちらかを必ず要求する（Apple 側は ITMS-90474）。
+       iPhone 専用でも引っかかるので、ここで1行入れておく。 -->
+  <key>UIRequiresFullScreen</key><true/>
   <key>UISupportedInterfaceOrientations</key>
   <array><string>UIInterfaceOrientationPortrait</string></array>
   <key>NSLocationWhenInUseUsageDescription</key>

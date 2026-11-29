@@ -98,12 +98,6 @@ struct ShadePoint: Decodable {
     var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 }
 
-/// PLATEAU の建物。影を落とすのに必要な最小限（底面の輪郭と高さ）だけ持つ。
-struct Building: Decodable {
-    /// [[lat, lon], ...] 閉じていなくてよい
-    let footprint: [[Double]]
-    let height_m: Double
-    let name: String?
-}
-
-struct BuildingFile: Decodable { let buildings: [Building] }
+// PLATEAU の建物は JSON ではなく固定長バイナリで持つ（`BuildingStore`）。
+// 以前あった `Building` / `BuildingFile`（OSM 由来 188 棟の buildings.json 用）は
+// 2026-11-29 に捨てた。画面の影と API の日陰率で別の建物を使っていたのが原因。

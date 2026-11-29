@@ -100,12 +100,7 @@ private struct SpotPhoto: View {
             if let bundled {
                 Image(uiImage: bundled).resizable().scaledToFill()
             } else if let url = API.photoURL(name) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image): image.resizable().scaledToFill()
-                    default: placeholder          // 読み込み中も失敗も同じ無地（潰れない）
-                    }
-                }
+                RemoteImage(url: url, placeholder: placeholder)
             } else {
                 placeholder
             }
@@ -122,6 +117,34 @@ private struct SpotPhoto: View {
             Image(systemName: "photo")
                 .font(.title3)
                 .foregroundStyle(Color(white: 0.62))
+        }
+    }
+}
+
+/// 1 度読んだ写真はメモリに残るので、カードを送って戻っても即出る。
+private struct RemoteImage<Placeholder: View>: View {
+    let url: URL
+    let placeholder: Placeholder
+    @State private var image: UIImage?
+
+    init(url: URL, placeholder: Placeholder) {
+        self.url = url
+        self.placeholder = placeholder
+        // 既に持っている分は最初の描画から出す（1 フレームも灰色を出さない）
+        _image = State(initialValue: ImageLoader.shared.cached(url))
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                placeholder          // 読み込み中も失敗も同じ無地（潰れない）
+            }
+        }
+        .task(id: url) {
+            if image != nil { return }
+            image = await ImageLoader.shared.load(url)
         }
     }
 }
