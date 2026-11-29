@@ -26,6 +26,7 @@ struct ContentView: View {
     @State private var groundViewport: RegionalGroundTexture.Viewport?
     @State private var groundTextures: [RegionalGroundTexture] = []
     @State private var groundStatus: String?
+    @State private var mapControlsBottomY: CGFloat = 0
     @State private var comparison: RouteComparison?
     @State private var routeError: String?
     @State private var routeLoading = false
@@ -108,6 +109,7 @@ struct ContentView: View {
                           groundTextures: showsGroundTextures ? groundTextures : [],
                           catalog: mapCatalog,
                           comparison: mode == .pair ? comparison : nil,
+                          controlsBottomY: mapControlsBottomY,
                           selectedIndex: $selectedSpot,
                           onSpotSelected: { showingSpot = true },
                           onVisibleRectChange: { rect in
@@ -120,6 +122,9 @@ struct ContentView: View {
             }
             VStack(spacing: 0) {
                 topBar
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                        mapControlsBottomY = $0
+                    }
                 Spacer(minLength: 0)
                 if mode != .view3d {
                     ModeRail(mode: $mode)
