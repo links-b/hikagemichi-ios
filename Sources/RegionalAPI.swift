@@ -142,7 +142,10 @@ enum RegionalAPI {
 
         var description: String {
             switch self {
-            case .notEnrolled:        return "クライアント証明書が端末に入っていません"
+            case .notEnrolled:
+                // 同梱の .p12 が開けないとここに落ちる。利用者には「TLS が…」でなく
+                // 原因そのものを出す（2026-11-29 に、これが TLS エラーに見えて30分溶けた）
+                return "クライアント証明書を読み込めませんでした（アプリ同梱の証明書が壊れています。配信し直しが要ります）"
             case .serverTrust(let m):
                 return "サーバ証明書が信頼されていません（ルートCAを構成プロファイルで入れてください）: \(m)"
             case .cannotConnect(let m):
