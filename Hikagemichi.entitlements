@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- クライアント証明書（SecIdentity）を Keychain に入れるのに要る。
+       これが無いとシミュレータで SecItemAdd が errSecMissingEntitlement
+       （-34018 "A required entitlement isn't present."）で落ちる。
+       実機は provisioning profile が既定のグループを持つので通るが、
+       シミュレータは署名されない（entitlements が埋まらない）ため明示が必要。 -->
+  <key>keychain-access-groups</key>
+  <array>
+    <string>$(AppIdentifierPrefix)tech.gashin.hikagemichi</string>
+  </array>
+</dict>
+</plist>

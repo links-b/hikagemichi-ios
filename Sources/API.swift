@@ -1,38 +1,17 @@
 import Foundation
 
-/// 本番 API の置き場所。差し替えはここ1箇所。
+/// 外に出る先は**チームの本番 API 1本だけ**（`RegionalAPI`）。
+///
+/// 2026-11-29 に自前の AWS（Lambda Function URL の `/v1/courses`・`/v1/route` と、
+/// 写真の S3）を全部閉じた。バックエンドが二重になるのを避けるため。
+/// いまの二段構えは:
+///
+/// 1. チームの Regional API（mTLS。端末にクライアント証明書がある時だけ）
+/// 2. **端末の中だけで完結する計算**（`LocalRouter` ＋ 同梱 PLATEAU ＋ 同梱の歩行グラフ）
+///
+/// なので「自前サーバのベース URL」も「写真の S3」もここには無い。
+/// 写真は `Resources/photos/` に同梱した11枚を `BundledPhoto` から引く。
 enum API {
-    /// AWS Lambda Function URL（ap-northeast-1）。
-    static let base = URL(string: "https://2xcwu4bzogooc45evuqbh2yweq0obscl.lambda-url.ap-northeast-1.on.aws")!
-
-    /// これを超えたら待たずに同梱データで描く。オフラインでも必ず動く。
-    /// 影の計算が PLATEAU 8万棟になって応答が約1秒なので、少し余裕を持たせる。
-    static let timeout: TimeInterval = 3.5
-
-    /// スポットの写真（1024px）。`photo` はファイル名だけなのでここに繋ぐ。
-    static let photoBase = URL(string: "https://hikagemichi-assets-477797644669.s3.ap-northeast-1.amazonaws.com/photos/")!
-
-    static func photoURL(_ name: String?) -> URL? {
-        guard let name, !name.isEmpty else { return nil }
-        return photoBase.appendingPathComponent(name)
-    }
-
-    static func coursesURL(lat: Double, lon: Double, at date: Date?) -> URL {
-        var c = URLComponents(url: base.appendingPathComponent("/v1/courses"),
-                              resolvingAgainstBaseURL: false)!
-        var items = [URLQueryItem(name: "lat", value: String(format: "%.6f", lat)),
-                     URLQueryItem(name: "lon", value: String(format: "%.6f", lon))]
-        c.queryItems = items
-        guard var str = c.url?.absoluteString else { return base }
-        if let date {
-            // URLComponents は "+" を素通しするが、サーバ側では空白になって 400 になる。
-            // ここだけは自分で %2B にする。
-            let at = jst.string(from: date).replacingOccurrences(of: "+", with: "%2B")
-            str += "&at=" + at
-        }
-        return URL(string: str) ?? base
-    }
-
     static let jst: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.timeZone = TimeZone(identifier: "Asia/Tokyo")
@@ -41,19 +20,28 @@ enum API {
     }()
 }
 
-/// /v1/courses の応答
-struct CoursesResponse: Decodable {
-    struct Sun: Decodable {
-        let elevation_deg: Double
-        let azimuth_deg: Double
-        let daylight: Bool
+/// 太陽の位置（画面に出す用）。もとは `/v1/courses` の応答に入っていた物。
+struct SunInfo {
+    let elevation_deg: Double
+    let azimuth_deg: Double
+    let daylight: Bool
+}
+
+/// スポットの写真。**ネットを使わない**（`Resources/photos/` の11枚）。
+enum BundledPhoto {
+    /// `courses.json` の `spots[].photo`（例 `tokyo-tower.jpg`）から同梱ファイルを引く。
+    /// 無い物は nil（0 や空の画像で埋めない＝プレースホルダはカード側の仕事）。
+    static func url(_ name: String?) -> URL? {
+        guard let name, !name.isEmpty else { return nil }
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        return Bundle.main.url(forResource: stem, withExtension: ext.isEmpty ? "jpg" : ext)
     }
-    let generated_at: String?
-    let requested_at_jst: String?
-    let sun: Sun?
-    let attribution: String?
-    let photo_credits: [String: PhotoCredit]?
-    let buildings_source: String?
-    let buildings_count: Int?
-    let courses: [Course]
+
+    /// 11枚そろっているか（起動時に数えて記録する。欠けたまま進めないため）
+    static func audit(expected: [String]) -> (found: Int, missing: [String]) {
+        var missing: [String] = []
+        for n in expected where url(n) == nil { missing.append(n) }
+        return (expected.count - missing.count, missing)
+    }
 }

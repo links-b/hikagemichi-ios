@@ -12,20 +12,29 @@ struct ContentView: View {
     @State private var visibleRect: MKMapRect = .null
     @State private var liveShadeRatio: Double? = nil
     @State private var showCredits = false
-    @State private var apiSun: CoursesResponse.Sun? = nil
+    @State private var apiSun: SunInfo? = nil
     @State private var isLive = false
     @State private var fetchTask: Task<Void, Never>? = nil
-    @State private var tier: DataTier = .bundled
+    @State private var tier: DataTier = .onDevice
     /// 「比べられませんでした」の1行（0% と出さないため）
     @State private var shadeNotice: String? = nil
 
     // --- 2点間（最短 vs 日陰）---
     @State private var mode: Mode = .pair
-    @State private var route: RouteAPI.Response? = nil
+    @State private var comparison: RouteComparison? = nil
     @State private var routeError: String? = nil
     @State private var routeLoading = false
-    @State private var destination: Spot? = nil
+    @State private var destination: PlaceHit? = nil
     @State private var routeTask: Task<Void, Never>? = nil
+    @State private var showSearch = false
+    @State private var showSettings = false
+    @State private var routeMs: Double? = nil
+
+    // --- 散歩（explore）---
+    @State private var exploreDistance: Double = 1500
+    @State private var exploreMode: RegionalAPI.ExploreMode = .loop
+    @State private var exploreResult: ExploreResult? = nil
+    @State private var exploreLoading = false
 
     /// 画面の切り替え。発表では「2点間」を先に見せる。
     enum Mode: String, CaseIterable, Identifiable {
@@ -34,14 +43,13 @@ struct ContentView: View {
         var label: String { self == .pair ? "2点間" : "散歩コース" }
     }
 
-    /// どこのデータで描いているか。1=チームの本番API、2=Lambda、3=同梱
+    /// どこのデータで描いているか。1=チームの本番API、2=端末の中だけ
     enum DataTier: String {
-        case regional, lambda, bundled
+        case regional, onDevice
         var label: String {
             switch self {
             case .regional: return "チームAPI"
-            case .lambda:   return "AWS"
-            case .bundled:  return "端末のデータ"
+            case .onDevice: return "端末のデータ"
             }
         }
     }
@@ -52,7 +60,7 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             MapScreen(course: mode == .course ? course : nil, field: shadowModel.field,
                       spots: mode == .course ? (course?.spots ?? []) : [],
-                      route: mode == .pair ? route : nil,
+                      comparison: mode == .pair ? comparison : nil,
                       selectedIndex: $selectedSpot,
                       onVisibleRectChange: { rect in
                           visibleRect = rect
@@ -68,6 +76,12 @@ struct ContentView: View {
         }
         .background(Theme.surface)
         .sheet(isPresented: $showCredits) { CreditsView() }
+        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showSearch) {
+            DestinationSearchView(near: origin) { hit in
+                destination = hit
+            }
+        }
         .task {
             location.start()
             Perf.log(String(format: "起動→UI が出るまで %.0fms", (CFAbsoluteTimeGetCurrent() - Launch.start) * 1000))
@@ -75,7 +89,17 @@ struct ContentView: View {
             // デモ・スクリーンショット用: 起動直後にコースを1本選んだ状態にする
             if ProcessInfo.processInfo.arguments.contains("-autocourse") { pickCourse() }
             if ProcessInfo.processInfo.arguments.contains("-benchslider") { benchSlider() }
+            let audit = repo.auditPhotos()
+            Perf.log("同梱の写真 \(audit.found)/\(audit.found + audit.missing.count) 枚"
+                     + (audit.missing.isEmpty ? "（そろっています）" : "・足りない: \(audit.missing)"))
+            if ProcessInfo.processInfo.arguments.contains("-benchroute") { benchRoute() }
+            if ProcessInfo.processInfo.arguments.contains("-benchsearch") {
+                Task.detached(priority: .userInitiated) { PlaceIndex.shared.bench() }
+            }
             if destination == nil { destination = defaultDestination }
+            // 影を先に焼いておく（押してから焼くと最初の1本だけ 1 秒以上待つ）
+            let warmFrom = origin, warmAt = Self.date(for: hour)
+            Task.detached(priority: .utility) { LocalRouter.prewarm(origin: warmFrom, at: warmAt) }
             requestRoute()
             await refreshData()
         }
@@ -133,6 +157,16 @@ struct ContentView: View {
                     + (isLive ? "最新のデータです。" : "端末に入っているデータです。"))
             }
             Spacer(minLength: 0)
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.title3)
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.surface.opacity(0.96))
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+            }
+            .accessibilityLabel("設定")
             Button { showCredits = true } label: {
                 Image(systemName: "info.circle")
                     .font(.title3)
@@ -169,6 +203,7 @@ struct ContentView: View {
                     }
                     .accessibilityLabel(course == nil ? "散歩コースを提案する" : "別の散歩コースを提案する")
                     .accessibilityHint("現在地の近くで日陰の多いコースを1本選びます")
+                    explorePanel
                 }
             }
             .padding(.horizontal, 16)
@@ -183,28 +218,21 @@ struct ContentView: View {
 
     // MARK: - 2点間（最短 vs 日陰）
 
-    /// 目的地の候補。同梱コースのスポットから、出発地と同じ所（発着点）を除いて名前で重複を落とす。
-    /// フリーワード検索は今回作らない。
-    private var destinations: [Spot] {
-        var seen = Set<String>()
-        var out: [Spot] = []
-        for c in repo.courses {
-            for sp in c.spots {
-                let name = sp.name.replacingOccurrences(of: "（ゴール）", with: "")
-                if CourseRepository.meters(sp.lat, sp.lon,
-                                           LocationProvider.venue.latitude,
-                                           LocationProvider.venue.longitude) < 80 { continue }
-                if seen.insert(name).inserted { out.append(sp) }
-            }
-        }
-        return out
-    }
-
     /// 最初に出す行き先。会場（麻布台ヒルズ）から谷を越えて坂を下る六本木ヒルズが、
     /// 最短と日陰でいちばん差が出る（発表で見せるのはここ）。
-    private var defaultDestination: Spot? {
-        destinations.first { $0.name.contains("六本木ヒルズ") && !$0.name.contains("けやき") }
-            ?? destinations.first
+    /// 同梱コースのスポットから引く（検索の索引を起動直後に読まないため）。
+    private var defaultDestination: PlaceHit? {
+        for c in repo.courses {
+            for sp in c.spots where sp.name.contains("六本木ヒルズ") && !sp.name.contains("けやき") {
+                return PlaceHit(name: sp.name, kind: "", facility: nil,
+                                coordinate: sp.coordinate, distanceM: nil, origin: .bundled)
+            }
+        }
+        if let sp = repo.courses.first?.spots.last {
+            return PlaceHit(name: sp.name, kind: "", facility: nil,
+                            coordinate: sp.coordinate, distanceM: nil, origin: .bundled)
+        }
+        return nil
     }
 
     private var origin: CLLocationCoordinate2D {
@@ -213,45 +241,164 @@ struct ContentView: View {
 
     private var pairPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 行き先
-            Menu {
-                ForEach(destinations) { sp in
-                    Button(sp.name) { destination = sp }
-                }
-            } label: {
+            // 行き先を名前で探す
+            Button { showSearch = true } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "mappin.and.ellipse").foregroundStyle(Theme.inkSecondary)
-                    Text(destination?.name ?? "行き先を選ぶ")
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.inkSecondary)
+                    Text(destination?.name ?? "行き先を検索")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.footnote).foregroundStyle(Theme.inkSecondary)
                 }
                 .padding(.horizontal, 12).frame(minHeight: 44)
                 .background(Theme.surfaceMuted)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            .accessibilityLabel("行き先。いまは\(destination?.name ?? "未選択")")
+            .accessibilityLabel("行き先を検索。いまは\(destination?.name ?? "未選択")")
+            .accessibilityHint("施設や店の名前で行き先を探します")
 
             headlineBlock
             timeRow
         }
     }
 
+    // MARK: - 散歩（explore）
+
+    /// 距離と形（片道／一周）を決めて散歩を作る。第一候補は本番 API の
+    /// `/v1/routes/walking/explore`。**相手側はまだ実装中なので、失敗したら
+    /// 同梱のコース4本に黙って落ちる**（落ちたことだけ隅に出す）。
+    private var explorePanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("距離")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
+                Text("\(Int(exploreDistance))m")
+                    .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(Theme.ink)
+                Spacer()
+                Picker("形", selection: $exploreMode) {
+                    ForEach(RegionalAPI.ExploreMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+                .accessibilityLabel("散歩の形")
+            }
+            Slider(value: $exploreDistance, in: 300...5000, step: 100)
+                .tint(Color(white: 0.45))
+                .accessibilityLabel("散歩の距離")
+                .accessibilityValue("\(Int(exploreDistance))メートル")
+            Button {
+                requestExplore()
+            } label: {
+                HStack(spacing: 8) {
+                    if exploreLoading { ProgressView().controlSize(.mini) }
+                    Text("この距離で散歩を作る")
+                        .font(.body.weight(.bold))
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 48)
+                .foregroundStyle(Theme.ink)
+                .background(Theme.surfaceMuted)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .accessibilityLabel("この距離で散歩を作る")
+            .accessibilityHint("指定した距離に合う散歩の経路を作ります")
+            if let e = exploreResult {
+                Text(exploreLine(e))
+                    .font(.caption).foregroundStyle(Color(white: 0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(exploreLine(e))
+            }
+        }
+    }
+
+    private func exploreLine(_ e: ExploreResult) -> String {
+        var t = e.source.label
+        if let d = e.distanceM { t += "・" + Fmt.meters(d) }
+        if let m = e.minutes { t += String(format: "・%.0f分", m) }
+        if let s = e.seed { t += "・seed \(s)" }
+        if let sel = e.destinationSelection { t += "・行き先 " + sel }
+        if let n = e.note { t += "・" + n }
+        return t
+    }
+
+    private func requestExplore() {
+        guard !exploreLoading else { return }
+        exploreLoading = true
+        let from = origin
+        let dist = Int(exploreDistance)
+        let m = exploreMode
+        Task {
+            defer { exploreLoading = false }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let r = await Explorer.explore(from: from, distanceM: dist, mode: m, seed: nil) {
+                // 落ちる先: 近い順の上位から、まだ出していないコース
+                let ranked = repo.rankedCourses(nearestTo: from.latitude, longitude: from.longitude)
+                if let cur = course, let i = ranked.firstIndex(of: cur), ranked.count > 1 {
+                    return ranked[(i + 1) % ranked.count]
+                }
+                return ranked.first
+            }
+            exploreResult = r
+            if r.source == .regional, r.coordinates.count >= 2 {
+                course = Self.courseFromExplore(r)
+                shadeNotice = nil
+                selectedSpot = 0
+            } else if let c = r.course {
+                course = c
+                selectedSpot = 0
+            }
+            Perf.log(String(format: "散歩を作る（%@）%.0fms", r.source.rawValue,
+                            (CFAbsoluteTimeGetCurrent() - t0) * 1000))
+        }
+    }
+
+    /// explore の結果を、地図とカードがそのまま扱える `Course` の形にする。
+    /// スポットは返ってきた landmarks（最大6件）から作る。無ければ発着だけ。
+    private static func courseFromExplore(_ e: ExploreResult) -> Course {
+        let coords = e.coordinates
+        var spots: [Spot] = []
+        if let first = coords.first {
+            spots.append(Spot(name: "スタート", lat: first.latitude, lon: first.longitude,
+                              photo: nil, note: nil, arrive_min: 0, shaded_at_13: nil))
+        }
+        for l in e.landmarks.prefix(6) {
+            guard let c = l.coordinate2D, let n = l.name else { continue }
+            spots.append(Spot(name: n, lat: c.latitude, lon: c.longitude, photo: nil,
+                              note: l.category, arrive_min: nil, shaded_at_13: nil))
+        }
+        if let last = coords.last, e.mode == .loop || spots.count < 2 {
+            spots.append(Spot(name: e.mode == .loop ? "ゴール（発着点）" : "ゴール",
+                              lat: last.latitude, lon: last.longitude,
+                              photo: nil, note: nil, arrive_min: nil, shaded_at_13: nil))
+        }
+        return Course(id: "explore-\(e.seed.map(String.init) ?? "x")-\(Int(e.distanceM ?? 0))",
+                      name: e.mode == .loop ? "ぐるっと一周の散歩" : "片道の散歩",
+                      summary: "チームAPIが作った散歩（\(e.mode.label)）",
+                      distance_m: Int(e.distanceM ?? 0),
+                      duration_min: max(1, Int((e.durationS ?? 0) / 60)),
+                      shade_ratio: nil,
+                      polyline: coords.map { [$0.latitude, $0.longitude] },
+                      spots: spots,
+                      shade_ratio_now: nil, shade_ratio_centerline_now: nil,
+                      shade_points: nil, distance_from_you_m: nil, rank: nil)
+    }
+
     /// 売りの1行。**ここだけ大きく・高コントラストに**する（全体を拡大UIにはしない）。
+    /// 文字はサーバが出した物をそのまま出す（言い換えない）。
     private var headlineBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if routeLoading && route == nil {
+            if routeLoading && comparison == nil {
                 Text("経路をしらべています…")
                     .font(.headline).foregroundStyle(Theme.inkSecondary)
             } else if let routeError {
                 Text(routeError)
                     .font(.subheadline).foregroundStyle(Theme.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if let r = route {
-                Text(headlineText(r))
+            } else if let r = comparison {
+                Text(r.headline)
                     .font(.system(size: 30, weight: .heavy))
                     .foregroundStyle(.white)
                     .minimumScaleFactor(0.6)
@@ -260,13 +407,16 @@ struct ContentView: View {
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .background(Theme.routeBlue)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel(headlineText(r))
-                if let sp = r.shortest {
-                    legLine("最短", sp, dashed: true)
+                    .accessibilityLabel(r.headline)
+                if let sp = r.shortest { legLine("最短", sp, dashed: true) }
+                if let sh = r.shade { legLine("日陰", sh, dashed: false) }
+                if let note = r.note {
+                    Text(note)
+                        .font(.footnote).foregroundStyle(Theme.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if let sh = r.shady {
-                    legLine("日陰", sh, dashed: false)
-                }
+                environmentLines(r)
+                sourceLine(r)
             } else {
                 Text("行き先を選ぶと、最短ルートと日陰ルートを比べます。")
                     .font(.subheadline).foregroundStyle(Theme.inkSecondary)
@@ -274,25 +424,78 @@ struct ContentView: View {
         }
     }
 
-    private func headlineText(_ r: RouteAPI.Response) -> String {
-        if r.daylight == false { return "いまは夜間です（日なたはありません）" }
-        // サーバが作った1行をそのまま出す（言い換えない）
-        return r.comparison?.headline ?? "同じ道です（すでに日陰が最短）"
+    /// 本番 API を使った時だけ。`selection_state` と `objectives_compared` と数字を
+    /// **そのまま**出す（作れない数字は「不明」と出す。でっち上げない）。
+    @ViewBuilder
+    private func environmentLines(_ r: RouteComparison) -> some View {
+        if let env = r.environment {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(envSummary(env))
+                    .font(.caption).foregroundStyle(Theme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(envNumbers(env))
+                    .font(.caption.monospacedDigit()).foregroundStyle(Color(white: 0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
-    private func legLine(_ label: String, _ leg: RouteAPI.Leg, dashed: Bool) -> some View {
+    private func envSummary(_ env: RegionalAPI.RouteEnvironment) -> String {
+        var t = "判定 " + (env.selection_state ?? "不明")
+        if let o = env.objectives_compared, !o.isEmpty { t += "（" + o.joined(separator: "+") + "）" }
+        else { t += "（比べた目的なし）" }
+        if let s = env.slot_utc { t += "・slot " + s }
+        if let e = env.sun_elevation_deg { t += String(format: "・太陽高度 %.1f°", e) }
+        if env.candidate_search_limited == true { t += "・探索は打ち切り" }
+        return t
+    }
+
+    /// 数字が無い所は 0 で埋めず「不明」と書く。
+    private func envNumbers(_ env: RegionalAPI.RouteEnvironment) -> String {
+        func f(_ v: Double?, _ fmt: String) -> String { v.map { String(format: fmt, $0) } ?? "不明" }
+        let m = env.metrics
+        return "直達日射 平均 " + f(m?.mean_direct_solar_w_m2, "%.0f W/m²")
+            + "・相対UV " + f(m?.uvPercent, "%.0f%%")
+            + "・鉛直風 " + f(m?.absWind, "%.0f mm/s")
+            + "・被覆 " + f(m?.solarCoverage.map { $0 * 100 }, "%.0f%%")
+            + "・点 " + (m?.sample_count.map(String.init) ?? "不明")
+    }
+
+    /// どの経路で取れたか（デモ中にどこを使っているかが分かるように、隅に小さく）
+    private func sourceLine(_ r: RouteComparison) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: r.source == .regional ? "checkmark.seal" : "externaldrive.connected.to.line.below")
+                .font(.caption2)
+            Text(r.source.label + (routeMs.map { String(format: " / %.0fms", $0) } ?? ""))
+                .font(.caption2)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Color(white: 0.45))
+        .accessibilityLabel("この経路の出どころは" + r.source.label)
+    }
+
+    private func legLine(_ label: String, _ leg: RouteComparison.Leg, dashed: Bool) -> some View {
         HStack(spacing: 8) {
             Rectangle()
                 .fill(dashed ? Color(white: 0.42) : Theme.routeBlue)
                 .frame(width: 18, height: dashed ? 2 : 5)
                 .clipShape(Capsule())
-            Text("\(label) \(String(format: "%.1f", leg.minutes))分 / 日陰\(Int(((leg.shade_ratio ?? 0) * 100).rounded()))%")
+            Text("\(label) \(legText(leg))")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.ink)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label)ルートは\(String(format: "%.1f", leg.minutes))分、日陰は\(Int(((leg.shade_ratio ?? 0) * 100).rounded()))パーセント")
+        .accessibilityLabel("\(label)ルートは\(legText(leg))")
+    }
+
+    /// 分は小数1桁、日陰の割合は**取れている時だけ**。無ければ「日陰 不明」。
+    private func legText(_ leg: RouteComparison.Leg) -> String {
+        let minutes = leg.minutes.map { String(format: "%.1f分", $0) } ?? "所要不明"
+        let shade = leg.lowDirectSunFraction.map { "日陰\(Int(($0 * 100).rounded()))%" } ?? "日陰 不明"
+        let dist = leg.distanceM.map { " / " + Fmt.meters($0) } ?? ""
+        return minutes + dist + " / " + shade
     }
 
     /// 連打しないよう、少し置いてから1回だけ取りに行く。
@@ -307,17 +510,12 @@ struct ContentView: View {
             routeLoading = true
             defer { routeLoading = false }
             let t0 = CFAbsoluteTimeGetCurrent()
-            do {
-                let r = try await RouteAPI.fetch(from: from, to: dest.coordinate, at: at)
-                if Task.isCancelled { return }
-                route = r
-                routeError = nil
-                Perf.log(String(format: "2点間の経路 %.0fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
-            } catch {
-                if Task.isCancelled { return }
-                routeError = (error as? LocalizedError)?.errorDescription
-                    ?? "経路を取りに行けませんでした"
-            }
+            let r = await RouteCompare.compare(from: from, to: dest.coordinate, at: at)
+            if Task.isCancelled { return }
+            routeMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            comparison = r
+            routeError = (r.shortest == nil && r.shade == nil) ? r.note : nil
+            Perf.log(String(format: "2点間の経路（%@）%.0fms", r.source.rawValue, routeMs ?? 0))
         }
     }
 
@@ -428,9 +626,14 @@ struct ContentView: View {
     /// 1. チームの Regional API（端末にクライアント証明書がある時だけ）
     /// 2. AWS Lambda
     /// 3. 同梱 courses.json（何もしない＝すでに描けている）
+    /// 二段構え（自前AWSの段は 2026-11-29 に閉じた）:
+    /// 1. チームの Regional API（端末にクライアント証明書がある時だけ）
+    /// 2. 端末の中だけ（同梱 courses.json ＋ 同梱 PLATEAU の影。**取りに行く先は無い**）
     private func refreshData() async {
-        if await refreshFromRegional() { return }
-        await fetchFromLambda()
+        if RegionalAPI.isEnrolled, await refreshFromRegional() { return }
+        tier = .onDevice
+        isLive = false
+        shadeNotice = nil
     }
 
     /// 第一候補。証明書が無ければ叩きに行かずに false。
@@ -445,33 +648,14 @@ struct ContentView: View {
             course = base.overlayingRegional(plan)
             shadeNotice = plan.comparable ? nil : plan.notComparableReason
             if let e = plan.sunElevationDeg {
-                apiSun = CoursesResponse.Sun(elevation_deg: e, azimuth_deg: 0, daylight: plan.daylight)
+                apiSun = SunInfo(elevation_deg: e, azimuth_deg: 0, daylight: plan.daylight)
             }
             tier = .regional
             isLive = true
             return true
         } catch {
-            print("[RegionalAPI] 第一候補に届きません。AWS に落とします: \(error)")
+            print("[RegionalAPI] 第一候補に届きません。端末のデータで続けます: \(error)")
             return false
-        }
-    }
-
-    /// 第二候補。
-    private func fetchFromLambda() async {
-        let at = Self.date(for: hour)
-        let here = location.coordinate
-        guard let resp = await repo.refreshFromAPI(lat: here.latitude, lon: here.longitude, at: at) else {
-            isLive = false
-            tier = .bundled
-            shadeNotice = nil
-            return
-        }
-        apiSun = resp.sun
-        isLive = true
-        tier = .lambda
-        shadeNotice = nil
-        if let id = course?.id, let fresh = repo.courses.first(where: { $0.id == id }) {
-            course = fresh
         }
     }
 
@@ -499,6 +683,33 @@ struct ContentView: View {
         }
         selectedSpot = 0
         shadeNotice = nil
+    }
+
+    /// 端末だけの経路検索（最短＋日陰）を何本か引いて実測する（`-benchroute`）。
+    /// サーバ経由だった時は約 0.9 秒だったので、それと比べるための数字。
+    private func benchRoute() {
+        let from = LocationProvider.venue
+        let targets: [(String, CLLocationCoordinate2D)] = [
+            ("六本木ヒルズ", .init(latitude: 35.660452, longitude: 139.729282)),
+            ("東京タワー", .init(latitude: 35.658581, longitude: 139.745433)),
+            ("麻布十番駅", .init(latitude: 35.654894, longitude: 139.736916)),
+            ("虎ノ門ヒルズ", .init(latitude: 35.667469, longitude: 139.747765)),
+        ]
+        Task.detached(priority: .userInitiated) {
+            // 1本目は影を焼くぶんが乗る。2本目以降は影を使い回す（同じ時刻・近い範囲）
+            var all: [Double] = []
+            for (name, to) in targets {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                let r = await RouteCompare.compare(from: from, to: to, at: Self.date(for: 13))
+                let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                all.append(ms)
+                Perf.log(String(format: "経路「%@」%.0fms → %@ / 最短 %@ / 日陰 %@",
+                                name, ms, r.headline,
+                                r.shortest?.distanceM.map { Fmt.meters($0) } ?? "—",
+                                r.shade?.distanceM.map { Fmt.meters($0) } ?? "—"))
+            }
+            Perf.log(Self.stat("端末だけの経路検索（影込み）", all))
+        }
     }
 
     /// 時刻スライダーを端から端まで（5:00→19:00・0.25 刻み・57 段）動かしたときの

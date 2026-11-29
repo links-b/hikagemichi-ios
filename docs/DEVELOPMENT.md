@@ -14,13 +14,16 @@ open Hikagemichi.xcodeproj
 `.xcodeproj` は gitignored。**Xcode でターゲットやファイルを足しても、`project.yml` に
 書かないと次の `xcodegen generate` で消える。** 構成の正典は `project.yml` ひとつ。
 
-## ターゲットは3つ
+## ターゲットは2つ
 
 | ターゲット | 何 | bundle id |
 |---|---|---|
 | `Hikagemichi` | 本体アプリ | `tech.gashin.hikagemichi` |
-| `HikagemichiClip` | App Clip（親の `AppClips/` に埋め込まれる） | `tech.gashin.hikagemichi.Clip` |
 | `HikagemichiUITests` | 通しで触って各画面を撮る UI テスト | `tech.gashin.hikagemichi.uitests` |
+
+**Debug でも ad-hoc 署名している**（`CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = "-"`）。
+署名を切ると `Hikagemichi.entitlements` が埋まらず、**Keychain に証明書を入れる所で
+`-34018`** になる。テスト側は `GENERATE_INFOPLIST_FILE: YES` が要る（署名に Info.plist が要るため）。
 
 **Clip は Sources を親と丸ごと共有している**（`HikagemichiApp.swift` だけ除外）。
 つまり `Sources/` に足したファイルは**両方に入る**。Clip に入れたくない物は
@@ -32,10 +35,20 @@ open Hikagemichi.xcodeproj
 | ファイル | 役割 |
 |---|---|
 | `HikagemichiApp.swift` | **親アプリの入口**。`@main`。UI は `ContentView` 1つの Scene に閉じてある。**触ると Clip も巻き添えになるので触らない** |
-| `ContentView.swift` | 画面全部の司令塔。現在地・選択中のコース／スポット・時刻スライダー・影の再計算・API 呼び出しの順番をここで握る。一番大きい（354行） |
+| `ContentView.swift` | 画面全部の司令塔。現在地・行き先・時刻スライダー・影の再計算・経路の呼び出しの順番をここで握る。一番大きい |
+| `DestinationSearchView.swift` | **行き先を名前で探す画面**。チームAPI（`/v1/places/search`）→ 同梱データの順。入力は 200ms 置いてから1回だけ投げる |
+| `SettingsView.swift` | **クライアント証明書（.p12）の取り込み**・API ホスト名の上書き・`GET /v1/snapshots` で疎通確認・テレメトリの可否 |
 | `MapScreen.swift` | `MKMapView` の `UIViewRepresentable` 包み。ピン・ルートの線（日向／日陰の塗り分け）・影のポリゴン・画角合わせ。POI 消しもここ |
 | `SpotCardsView.swift` | 下の横スワイプのカード。写真・名前・説明・そこまでの距離と分 |
 | `CreditsView.swift` | 「ⓘ」→ 出典・クレジット（運営の必須要件）。写真ごとの作者とライセンスも全件ここ |
+| `PlaceIndex.swift` | 同梱 6,263 件の地点検索。読み込み時に 2-gram の転置索引を作る。**正規化は `tools/build_places.py` の `norm()` と一字一句同じ**にする（片方だけ直すと黙って0件） |
+| `WalkGraph.swift` | 同梱の歩行グラフ（`walkgraph.hkmg`）。CSR の隣接と 0.001度の格子索引 |
+| `LocalRouter.swift` | **端末だけの経路検索**。`aws/lambda/route.py` の A\* と係数をそのまま移植。日陰判定は `app.py` の `in_shade` と同じ光線の辿り方 |
+| `RouteCompare.swift` | 二段構えの入口（チームAPI → 端末）。`RouteComparison` が画面に渡る唯一の形。explore もここ |
+| `RegionalAPI.swift` | チームAPI の中核（mTLS セッション・ホスト名・リトライ・snapshots/samples/region/places/routes） |
+| `RegionalAssets.swift` | チームAPI の残り（PLATEAU・焼いた光・OSM タイル・テレメトリ） |
+| `RegionalEnrollment.swift` | `.p12` を読んで Keychain に入れる（`SecPKCS12Import` → `SecItemAdd`）。`-p12 <パス> -p12pass <…>` の裏口つき |
+| `Zstd.swift` + `vendor/zstd/` | `/v1/region` の `application/zstd` を展開する（iOS の Compression は zstd を扱えない） |
 | `Theme.swift` | 色の定義。**彩度のある色はルート・現在地・選択中スポットの3つだけ**。増やさない |
 
 ## Sources/（データ）

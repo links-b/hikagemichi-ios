@@ -5,6 +5,8 @@ enum AppSetup {
     static func run() {
         _ = Launch.start          // プロセス開始時刻を先に拾っておく
         configureImageCache()
+        // `-p12 <パス> -p12pass <…>` が付いている時だけ（シミュレータでの確認用）
+        RegionalEnrollment.importFromLaunchArgumentsIfNeeded()
     }
 
     /// スポットの写真は S3 の固定 URL。既定の `URLCache` は小さく、

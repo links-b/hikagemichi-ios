@@ -99,7 +99,7 @@ private struct SpotPhoto: View {
         ZStack {
             if let bundled {
                 Image(uiImage: bundled).resizable().scaledToFill()
-            } else if let url = API.photoURL(name) {
+            } else if let url = BundledPhoto.url(name) {
                 RemoteImage(url: url, placeholder: placeholder)
             } else {
                 placeholder

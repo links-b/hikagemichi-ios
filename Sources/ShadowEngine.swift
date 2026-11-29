@@ -74,8 +74,13 @@ enum ShadowEngine {
     /// 画面に映っている範囲の影を作る。
     /// - Parameters:
     ///   - visible: いま地図に映っている範囲。これより外の建物は、影がここに届く分だけ見る。
+    ///   - minHeightOverride: 低い建物を落とす閾値を自分で決める（経路検索は 0＝全部見る）
+    ///   - limit: 見る棟数の上限（多い時は高い順に残る）
+    ///   - metersPerPixel: 影を焼く粗さ。描画は 0.4m/px まで細かく、経路検索は粗くて速い方がよい
     static func field(store: BuildingStore, visible: MKMapRect, date: Date,
-                      latitude: Double, longitude: Double) -> Field {
+                      latitude: Double, longitude: Double,
+                      minHeightOverride: Double? = nil, limit: Int = 9000,
+                      metersPerPixel: Double? = nil) -> Field {
         let sun = SolarPosition.at(date: date, latitude: latitude, longitude: longitude)
         let sig0 = signature(visible: visible, date: date)
         // 太陽が地平線の下、または低すぎる（影が長すぎて意味がない）ときは空
@@ -113,7 +118,8 @@ enum ShadowEngine {
 
         let idx = store.indices(visibleLat: visLat, visibleLon: visLon,
                                 latPerHeight: latPerHeight, lonPerHeight: lonPerHeight,
-                                heightCap: heightCap, minHeight: minHeight, limit: 9000)
+                                heightCap: heightCap, minHeight: minHeightOverride ?? minHeight,
+                                limit: limit)
         guard !idx.isEmpty else { return .empty(sun: sun, signature: sig0 + "/0") }
 
         // 緯度経度 → MKMapPoint は 1 次式で済ませる（`MKMapPoint(coordinate)` は
@@ -126,9 +132,13 @@ enum ShadowEngine {
 
         // 影を焼く白黒。画面の幅を 1400px で割る（＝だいたい実機のピクセル）。
         // いちばん寄った時でも細かすぎず、引いた時でもブロックに見えない。
-        var maskScale = 1400 / max(vis.width, vis.height)
         let perMeter = MKMapPointsPerMeterAtLatitude(35.66)
-        maskScale = min(maskScale, 1.0 / (0.4 * perMeter))     // 0.4m/px より細かくはしない
+        var maskScale = 1400 / max(vis.width, vis.height)
+        if let mpp = metersPerPixel {
+            maskScale = 1.0 / (mpp * perMeter)                 // 粗さを指定された時はそれに合わせる
+        } else {
+            maskScale = min(maskScale, 1.0 / (0.4 * perMeter)) // 0.4m/px より細かくはしない
+        }
         let mw = max(1, Int((vis.width * maskScale).rounded(.up)))
         let mh = max(1, Int((vis.height * maskScale).rounded(.up)))
         var mask = ShadeMask(bits: [UInt8](repeating: 255, count: mw * mh),

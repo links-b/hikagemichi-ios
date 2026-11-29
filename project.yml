@@ -14,10 +14,14 @@ settings:
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
   configs:
-    # シミュレータで回すぶんには署名させない（Mac に証明書が無くても動く）
+    # シミュレータでも ad-hoc で署名する。**署名しないと entitlements が埋まらず**、
+    # Keychain に SecIdentity を入れる所で -34018 になる（2026-11-29 に踏んだ）。
     Debug:
       CODE_SIGNING_REQUIRED: "NO"
-      CODE_SIGNING_ALLOWED: "NO"
+      CODE_SIGNING_ALLOWED: "YES"
+      CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: "-"
+      CODE_SIGN_STYLE[sdk=iphonesimulator*]: Manual
+      PROVISIONING_PROFILE_SPECIFIER[sdk=iphonesimulator*]: ""
 targets:
   Hikagemichi:
     type: application
@@ -29,6 +33,12 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tech.gashin.hikagemichi
         INFOPLIST_FILE: Info.plist
+        # zstd（復号専用の単一ファイル）を Swift から呼ぶための橋。
+        # iOS の Compression は zstd を扱えないので同梱している（Sources/vendor/zstd）。
+        CODE_SIGN_ENTITLEMENTS: Hikagemichi.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/vendor/zstd/Bridging.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/Sources/vendor/zstd
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: "NO"
@@ -42,6 +52,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tech.gashin.hikagemichi.uitests
         TEST_TARGET_NAME: Hikagemichi
+        # Debug でも署名するようにしたので、テスト側は Info.plist を自動生成させる
+        # （無いと「does not have an Info.plist file」で code sign に失敗する）
+        GENERATE_INFOPLIST_FILE: "YES"
 schemes:
   Hikagemichi:
     build:

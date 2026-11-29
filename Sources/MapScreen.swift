@@ -28,7 +28,7 @@ struct MapScreen: UIViewRepresentable {
     let field: ShadowEngine.Field?
     let spots: [Spot]
     /// 2点間モードのときの「最短」と「日陰」。コースと同時には出さない。
-    var route: RouteAPI.Response? = nil
+    var comparison: RouteComparison? = nil
     @Binding var selectedIndex: Int
     /// 地図を動かし終わった時に、いま映っている範囲を知らせる（影はこの範囲だけ作る）
     var onVisibleRectChange: (MKMapRect) -> Void = { _ in }
@@ -86,10 +86,10 @@ struct MapScreen: UIViewRepresentable {
         }
 
         // 2点間（最短 vs 日陰）
-        let pairSig = route.map { r in
-            "\(r.from?.lat ?? 0),\(r.from?.lon ?? 0)>\(r.to?.lat ?? 0),\(r.to?.lon ?? 0)/"
-            + "\(r.shortest?.polyline.count ?? 0)/\(r.shady?.shade_points?.count ?? 0)/"
-            + (r.comparison?.headline ?? "")
+        let pairSig = comparison.map { r in
+            "\(r.from?.latitude ?? 0),\(r.from?.longitude ?? 0)>\(r.to?.latitude ?? 0),\(r.to?.longitude ?? 0)/"
+            + "\(r.shortest?.coordinates.count ?? 0)/\(r.shade?.coordinates.count ?? 0)/"
+            + "\(r.shade?.shadePoints?.count ?? 0)/\(r.source.rawValue)/\(r.headline)"
         } ?? "-"
         if c.pairSignature != pairSig {
             c.pairSignature = pairSig
@@ -101,8 +101,8 @@ struct MapScreen: UIViewRepresentable {
                     || ($0 as? RouteCasingPolyline)?.isPair == true
             })
             map.removeAnnotations(map.annotations.filter { $0 is EndpointAnnotation })
-            if route == nil { c.zoomedPairID = nil }   // 戻ってきた時にもう一度ルート全体に合わせる
-            if let route {
+            if comparison == nil { c.zoomedPairID = nil }   // 戻ってきた時にもう一度ルート全体に合わせる
+            if let route = comparison {
                 var all: [MKMapPoint] = []
                 // 最短＝細いグレー。先に敷いて、日陰ルートを上に重ねる
                 if let sp = route.shortest {
@@ -114,8 +114,8 @@ struct MapScreen: UIViewRepresentable {
                     }
                 }
                 // 日陰ルート＝太い線を、日陰／日なたで塗り分け
-                if let sh = route.shady {
-                    let pts = sh.shade_points ?? []
+                if let sh = route.shade {
+                    let pts = sh.shadePoints ?? []
                     var casing = pts.isEmpty ? sh.coordinates : pts.map(\.coordinate)
                     if casing.count >= 2 {
                         let cas = RouteCasingPolyline(coordinates: &casing, count: casing.count)
@@ -128,12 +128,10 @@ struct MapScreen: UIViewRepresentable {
                     }
                 }
                 if let f = route.from {
-                    map.addAnnotation(EndpointAnnotation(
-                        coordinate: .init(latitude: f.lat, longitude: f.lon), label: "発", title: "出発地"))
+                    map.addAnnotation(EndpointAnnotation(coordinate: f, label: "発", title: "出発地"))
                 }
                 if let t = route.to {
-                    map.addAnnotation(EndpointAnnotation(
-                        coordinate: .init(latitude: t.lat, longitude: t.lon), label: "着", title: "目的地"))
+                    map.addAnnotation(EndpointAnnotation(coordinate: t, label: "着", title: "目的地"))
                 }
                 if all.count >= 2, c.zoomedPairID != pairSig {
                     c.zoomedPairID = pairSig

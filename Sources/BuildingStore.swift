@@ -170,6 +170,54 @@ final class BuildingStore {
         min(cellCols - 1, max(0, Int((lon - minLon) / cellLonSpan)))
     }
 
+    /// その地点のセルに入っている建物の index。範囲の外は nil。
+    ///
+    /// 経路検索の日陰判定（`LocalRouter` の光線を辿る判定）はこれを 5m ごとに引く。
+    /// 影を1枚の画像に焼くより、点を直に判定する方が速くて、しかも
+    /// サーバ（`app.py` の `in_shade`）と同じ答えになる（棟数を間引かないので）。
+    func cell(lat: Double, lon: Double) -> ArraySlice<Int32>? {
+        guard count > 0, !cellStart.isEmpty else { return nil }
+        guard lat >= minLat, lat <= maxLat, lon >= minLon, lon <= maxLon else { return nil }
+        let c = row(lat) * cellCols + col(lon)
+        guard c >= 0, c + 1 < cellStart.count else { return nil }
+        let s = Int(cellStart[c]), e = Int(cellStart[c + 1])
+        guard s < e else { return nil }
+        return cellItems[s..<e]
+    }
+
+    /// セルの番号（同じセルなら引き直さないための鍵）
+    func cellIndex(lat: Double, lon: Double) -> Int {
+        guard count > 0, !cellStart.isEmpty,
+              lat >= minLat, lat <= maxLat, lon >= minLon, lon <= maxLon else { return -1 }
+        return row(lat) * cellCols + col(lon)
+    }
+
+    /// 建物 i の輪郭に点が入っているか（`app.py` の `_point_in_poly` と同じ交差数判定）。
+    /// 緯度経度は 1e-6 度の整数で持っているので、比較も整数のまま済ませる。
+    func footprintContains(_ i: Int, latE6: Int32, lonE6: Int32) -> Bool {
+        let s = Int(starts[i]), e = Int(starts[i + 1])
+        let n = e - s
+        guard n >= 3 else { return false }
+        var inside = false
+        var j = n - 1
+        for k in 0..<n {
+            let aLa = verts[(s + k) * 2], aLo = verts[(s + k) * 2 + 1]
+            let bLa = verts[(s + j) * 2], bLo = verts[(s + j) * 2 + 1]
+            if (aLo > lonE6) != (bLo > lonE6) {
+                let t = Double(lonE6 - aLo) / Double(bLo - aLo)
+                if Double(latE6) < Double(aLa) + t * Double(bLa - aLa) { inside = !inside }
+            }
+            j = k
+        }
+        return inside
+    }
+
+    /// 建物 i の bbox（minLat, minLon, maxLat, maxLon・度）
+    func bbox(_ i: Int) -> (Float, Float, Float, Float) {
+        let b = i * 4
+        return (bboxes[b], bboxes[b + 1], bboxes[b + 2], bboxes[b + 3])
+    }
+
     /// 画面に影を落とす建物の index を返す。
     ///
     /// 「画面の範囲を、いちばん高い建物の影の長さだけ広げて引く」だと、

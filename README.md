@@ -11,8 +11,9 @@ PLATEAU LOD2 の建物 79,998 棟の高さと太陽の位置から影を作り�
 
 | | 何を見せるか |
 |---|---|
-| **2点間**（主役） | 現在地 → 行き先。**最短＝グレーの破線／日陰ルート＝太い線**を同時に引き、下に大きく `comparison.headline`（例「+2.9分で 日なた 67%減」）。その下に「最短 21.2分 / 日陰54%」「日陰 24.1分 / 日陰86%」 |
-| **散歩コース** | 近くの実コース4本から、いまの時刻でいちばん日陰の多い1本を出す（最初に作った画面。残してある） |
+| **2点間**（主役） | **行き先を名前で検索**（6,263件・オフライン）→ 現在地からの経路。**最短＝グレーの破線／日陰ルート＝太い線**を同時に引き、下に大きく「+2.9分で 日なた 67%減」。その下に「最短 13.0分 / 869m / 日陰45%」「日陰 13.4分 / 896m / 日陰55%」と、**どこで出した数字か**（チームAPI／端末のデータ） |
+| **散歩コース** | 近くの実コース4本から、いまの時刻でいちばん日陰の多い1本を出す。**距離を決めて散歩を作る**（`/v1/routes/walking/explore`。返らなければ同梱コースに落ちる） |
+| **設定**（歯車） | クライアント証明書（`.p12`）の取り込み・API のホスト名・つながるか試す・任意の送信（既定は切） |
 
 数字は距離でなく**分**で見せる（徒歩 時速4km＝66.7m/分）。
 「+191m」ではピンと来ないが「+2.9分」なら決められる、という本人の指示による。
@@ -24,12 +25,14 @@ PLATEAU LOD2 の建物 79,998 棟の高さと太陽の位置から影を作り�
   <img src="docs/shots/04-evening.jpg" width="200">
 </p>
 <p>
-  <img src="docs/shots/05-morning.jpg" width="200">
-  <img src="docs/shots/06-another-course.jpg" width="200">
-  <img src="docs/shots/07-credits.jpg" width="200">
+  <img src="docs/shots/08-search.jpg" width="200">
+  <img src="docs/shots/09-route.jpg" width="200">
+  <img src="docs/shots/10-explore.jpg" width="200">
+  <img src="docs/shots/11-settings.jpg" width="200">
 </p>
 
-左から 起動（現在地）／コース提案／カードを横スワイプ／夕方／朝／別のコース／出典。
+上段＝起動／コース提案／カードを横スワイプ／夕方、
+下段＝**行き先の検索／検索から引いた経路／散歩を作る／設定（証明書とホスト名）**。
 
 ## 画面
 
@@ -90,48 +93,56 @@ _tools/hikagemichi/hkm status    # API(Lambda・Regional)の生死
 通しで触って各状態を撮るには UI テスト（`xcb ... test`）。
 押す→送る→スライダー→出典 まで通る。画像は `.xcresult` の添付から出す。
 
-## 2点間 API（`/v1/route`）
+## 2点間の比べ方（`RouteCompare`）
 
 ```
-GET {API_BASE}/v1/route?from=LAT,LON&to=LAT,LON&at=ISO8601
+1. チームAPI: GET /v1/routes/walking?...&profile=walking        （slot は付けない）
+             GET /v1/routes/walking?...&profile=shade&slot=…    （同じ slot）
+             GET /v1/samples?points=lon,lat;…&slot=…            （1回16点・線の塗り分け）
+2. 端末だけ: LocalRouter.compare(from:to:at:)                   （通信しない）
 ```
 
-- `at` の `+` は**必ず `%2B` にする**（素の `+` は空白に化けて 400）。`API.jst` で作って置換している。
-- 応答は約 0.7〜2.0 秒（実測 730ms / 2011ms）。`RouteAPI.timeout = 8` 秒。
-- `comparison.same_route` が true のことがある（すでに最短が日陰）。
-  その時 `headline` は「同じ道です（すでに日陰が最短）」。**壊れたように見せない。**
-- 日没後は `daylight: false` で `shady` / `comparison` が null。見出しは「いまは夜間です」。
-- 400 のときは `{"error": "..."}` が日本語で返るので、そのまま画面に出す。
-- **見出しの文字列はサーバが作った物をそのまま出す**（アプリ側で言い換えない）。
+- **`slot` を付けるのは `profile=shade` と `/v1/samples` だけ。** `profile=walking` は時刻に
+  依存しないので、付けると **400 `invalid_walking_profile`**。コード側でも弾いている。
+- **比較は必ず同じ slot で。** `slot` は `/v1/snapshots` の先頭（最新）を使う。
+- `selected_alternative` が false のことがある（すでに最短が日陰）。
+  その時の見出しは「最短のままで日陰70%」。**壊れたように見せない。**
+- 日没後は `daylight: false`。見出しは「いまは夜間です（日なたはありません）」。
+- `selection_state` が `compared` 以外（`no_daylight` / `insufficient_data` /
+  `no_comparable_alternative` / `sample_budget_exceeded`）の時は**割合を出さない**。
+  理由の1行をそのまま出す。**0% と書かない。**
+- **`null` は「不明」。** 日射・UV・風が取れていない点は 0 で埋めない。
+- 端末だけの段の見出し（`+{分}分で 日なた {％}減`）は `route.py` の文字列そのまま。
 
-## データの出どころは三段構え（崩さない）
+## データの出どころは二段構え（崩さない）
 
 | 段 | 相手 | いつ使うか | 入口 |
 |---|---|---|---|
-| 1 | チームの Regional API（EC2・mTLS） | 端末に**クライアント証明書がある時だけ** | `Sources/RegionalAPI.swift` / `RegionalPlanner.swift` |
-| 2 | 自前の AWS Lambda Function URL | 証明書が無い・つながらない・3.5秒で返らない | `Sources/API.swift` |
-| 3 | 同梱 `Resources/courses.json` | オフライン | `Sources/CourseRepository.swift` |
+| 1 | チームの Regional API（ALB・mTLS） | 端末に**クライアント証明書がある時だけ** | `Sources/RegionalAPI.swift` / `RegionalAssets.swift` / `RegionalPlanner.swift` |
+| 2 | **端末の中だけ**（同梱の歩行グラフ・PLATEAU・コース・地点・写真） | 証明書が無い・届かない・429/503 | `Sources/LocalRouter.swift` / `WalkGraph.swift` / `CourseRepository.swift` |
 
-### なぜ三段にしたか
+### なぜ二段にしたか
 
-第一候補 `https://regional-api.test` は**私設CAの `.test` ホスト名**で、
+第一候補は**クライアント証明書（mTLS）が要る**ので、
 
 1. クライアント証明書（Keychain の `kSecClassIdentity`）
-2. 私設ルートCAの信頼
+2. ルートCAの信頼（**OS 側**の構成プロファイル）
 3. DNS 解決
 4. 送信元IPの許可
+の**4つが揃わないと一切つながらない**。2026-11-29 12:26 に4つ揃って実際に 200 が返るようになったが、
+会場で切れる可能性は残るので、**壇上で死なないために**
+「証明書が入っていれば本番、落ちたら端末の中だけで出す」形にした。
+端末の段は**一切通信しない**ので、電波が無くてもデモは最後まで動く。
 
-の**4つが揃わないと一切つながらない**。会場でこの4つが揃う保証が無いので、
-**壇上で死なないために**「証明書が入った瞬間に本番へ切り替わり、無ければ黙って第二候補へ落ちる」形にした。
-第三段の同梱 JSON があるので、電波が無くてもデモは必ず最後まで動く。
-
-`ATS は有効のまま`。証明書検証の無効化も `.test` 用の独自 TrustEvaluator も**書いていない**。
+`ATS は有効のまま`。証明書検証の無効化も独自の TrustEvaluator も**書いていない**。
+ルートCAはアプリに同梱せず、OS の信頼設定（構成プロファイル）に入れる。
 証明書と鍵は repo に入れない（Keychain のラベル `tech.gashin.hikagemichi.regional` から引く）。
 
-Regional API で使っているのは4つだけ:
-`GET /v1/routes/walking?...&profile=shade[&slot=]`（コースのスポット間を1脚ずつ・GeoJSON は**経度,緯度**の順）/
-`GET /v1/snapshots` / `GET /v1/samples`（線の塗り分け・**1回16点・最大4回=64点まで**、ラスタ全体は落とさない）/
-`GET /v1/places/search`。
+Regional API 側は api.md の**全ルートに型で触れる**ようにしてある:
+`/v1/grid`・`/v1/snapshots`・`/v1/snapshot`・`/v1/samples`（1〜16点）・`/v1/region`（zstd＋`X-Raster-*` を検算）・
+`/v1/plateau/{tiles,mesh,buildings}`・`/v1/lighting/{slots,tiles,mesh,texture}`・`/v1/osm/{tiles,tile}`・
+`/v1/places/search`・`/v1/routes/walking`（walking / shade / shade_wind）・`/v1/routes/walking/explore`・
+`POST /v1/telemetry`（**既定では送らない**）。
 
 ## 影の計算（2026-11-29 に作り直した）
 
@@ -410,23 +421,124 @@ xcrun simctl launch $SIM tech.gashin.hikagemichi.Clip \
 同梱データの1行:
 `© OpenStreetMap contributors / PLATEAU 2022 東京23区 / LINKS:POWER of DATA x DATA 2026ハッカソンイベント`
 
-## 既知の未解決（更新版）
+## いまの構えは二段（2026-11-29 12:30 に自前 AWS を全部閉じた）
 
-- **Regional API は未疎通。** クライアント証明書が無いので、**第二候補（Lambda）に落ちる経路しか
-  通していない**。証明書が入れば第一候補へ自動で切り替わるが、その経路は実測していない。
-- **手元の日陰率は「画面に映っている区間」だけで数える。** 影は画面＋20% の範囲しか作らないので、
-  コースの一部が画面外だとその区間は分母に入れない（日向と数えると嘘になるため）。
-  コースを選ぶと地図が全体に合うので普段は問題にならないが、**手で大きく寄せると数字が変わる**。
-  API の `shade_ratio_now` があるときはそちらを優先する。
-- **行き先はピッカーのみ。** 同梱コースのスポット（東京タワー・増上寺・愛宕神社・虎ノ門ヒルズ・
-  六本木ヒルズ・毛利庭園・麻布十番・善福寺など）から選ぶ。フリーワード検索は今回作らない。
-- **周回（家のまわりを20分）は今回やらない。** 地下経路・車椅子の段差アイコンも今回はやらない。
-- **スクリーンショットの自動撮影でシミュレータの位置情報ダイアログが残ることがある。**
-  `showsUserLocation = true` は MapKit 自身が許可を求めるので、`-autocourse` のときは
-  現在地の青丸を出さないようにした。それでも一度出たダイアログが居座ることがあり、
-  **シミュレータを再起動しても消えない**ケースを踏んだ（アプリ側の不具合ではない）。
-- **ルートの線に沿った影の「読み」は、時刻スライダーを動かすと API を1回叩く。**
-  WAF が 60秒・同一IPあたり約100リクエストで効くので、ドラッグ中は投げていない。
+バックエンドが二重になるのを避けるため、**自前の AWS（Lambda Function URL の
+`/v1/courses`・`/v1/route` と、写真の S3）は全部やめた**。外に出る先はチームの
+Regional API 1本だけで、それが使えない時は**端末の中だけ**で完結する。
+
+| 段 | いつ使うか | 何で出すか |
+|---|---|---|
+| 1. **チームAPI**（mTLS） | 端末にクライアント証明書が入っている時 | `/v1/routes/walking` を `profile=walking` と `profile=shade` で**同じ slot** で2回。`/v1/places/search` で行き先、`/v1/samples`（1回16点）で線の塗り分け |
+| 2. **端末のデータ** | 証明書が無い・会場の回線が死んだ・API が 429/503 | 同梱の歩行グラフ（OSM 33,311ノード/39,585エッジ）の **A\*** ＋ 同梱 PLATEAU 79,998棟の影。**どこへも通信しない** |
+
+画面の隅に必ずどちらで出した数字かを出す（「チームAPI」／「端末のデータ」）。
+第一候補が落ちた時は**黙って差し替えずに理由も出す**（例「チームAPIには届きませんでした（HTTP 429（request_budget_exhausted））」）。
+
+### 端末だけの経路検索（`LocalRouter.swift`）
+
+サーバ（`aws/lambda/route.py`）の計算をそのまま Swift に移した。**数式と係数は一字も変えていない**:
+
+- 歩く速さ **66.7 m/分**（時速 4km）
+- 日なたのエッジは `長さ × (1 + 1.6)`＝**日なた1mは日陰2.6m分**（発表資料の数字）
+- 遠回りの上限は「出発地からの直線＋目的地への直線」が直線距離の **1.45倍**まで（下限 400m）
+- 日陰かどうかは **20m ごと**に刻んで、中心線と**左右 5m** の3点（歩道の幅）
+- 太陽高度 **0.5°** 以下は夜として比べない
+- 見出しの文字列（`+{分}分で 日なた {％}減` / `同じ道です（すでに日陰が最短）`）も `route.py` のまま
+
+日陰の判定は **`app.py` の `in_shade` と同じ光線の辿り方**（太陽の方向へ 5m ずつ 260m まで、
+`距離 × tan(高度)` 以上の高さの建物の輪郭に当たったら日陰）。同じ PLATEAU 79,998 棟を見るので
+サーバと同じ答えになる。
+
+### データの作り方（同梱）
+
+```bash
+python3 tools/walkgraph_to_bin.py          # aws/lambda/walkgraph.json → Resources/walkgraph.hkmg（742KB）
+python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Resources/places_local.json（6,263件・716KB）
+# 写真11枚は ~/links-hackathon/courses/photos/*.jpg を Resources/photos/ にコピー（5.2MB）
+```
+
+## 性能（実測・推測で直していない）
+
+シミュレータ **Hikagemichi-Phone（iPhone 16 Pro Max・iOS 26）** / Debug ビルド。
+実機はこれより速い。測り方は `-benchroute` `-benchsearch` `-benchslider` の起動引数。
+
+| 何 | 実測 |
+|---|---|
+| 起動 → UI が出るまで | **457〜630ms**（プロセス開始からの実測） |
+| 起動 → 地図に影が出るまで | **1,671ms**（PLATEAU 9,000棟を焼く 0.9〜1.0 秒を含む） |
+| 同梱データの読み込み | courses.json 3ms / 歩行グラフ 13ms＋隣接 22ms＋格子 11ms / PLATEAU 79,998棟 17ms＋索引 134ms / 地点 6,263件 16ms＋2-gram索引 41ms |
+| **検索（入力→候補）同梱** | min 0.06 / **中央 0.26** / max 4.97 ms（2-gram 索引）。索引を使わず全件走査すると min 2.15 / 中央 2.95 / max 5.59 ms |
+| **検索（入力→候補）チームAPI** | 実測 約 300〜600ms（Amazon Location 経由） |
+| **ルート検索 → 線が出るまで（端末だけ）** | min **323** / 中央 **612** / max **827** ms（影込み・4本）。**サーバ経由だった時は約 900ms** なので、端末の方が速い |
+| ルート検索 → 線が出るまで（チームAPI） | **516ms**（walking + shade の2本＋塗り分けのサンプル） |
+| 時刻スライダー1段の影 | 中央 **0.95秒**（画面内 9,000棟・1400px に焼く）。コース4本の日陰率は 0.4ms |
+
+**影の焼き方で2回やり直した。** 経路の日陰判定を「影を1枚の画像に焼いてから点を引く」で
+作ったら、棟数を 30,000 に間引いても **1.8〜3.0 秒**かかり、しかも間引いた分サーバと答えが
+変わった。`app.py` と同じ**点ごとの光線判定**に変えたら **0.3〜0.8 秒**になって、答えも揃った。
+
+## 踏んだ罠（次に同じ所で溶かさないため）
+
+### チームAPI（`ec2-backend/docs/api.md` 由来）
+
+- **GeoJSON は 経度,緯度。** MapKit は `CLLocationCoordinate2D(latitude: p[1], longitude: p[0])`。
+  入れ替えると座標が太平洋に飛ぶ。`/v1/samples` の `points` も `lon,lat` を `;` 区切り。
+- **`profile=walking` に `slot` を付けると 400 `invalid_walking_profile`。** 呼ぶ側で弾いている。
+- **環境プロファイル（shade / shade_wind）は直線 1.5km まで。** 超えると叩く前に落とす。
+- **クエリに素の `+` が入るとサーバ側で空白になる。** `percentEncodedQuery` の `+` を `%2B` に直す。
+- **`source` は文字列ではなくオブジェクト**（`{"name":"OpenStreetMap","extract":"Geofabrik Kantō",…}`）。
+  `String?` で受けると `typeMismatch` で**応答まるごと読めなくなる**。2026-11-29 に実機で踏んだ。
+- **metrics のキーは `mean_relative_uv_percent` と `mean_absolute_vertical_wind_mm_s`。**
+  api.md の本文はキー名を書いていないので、短い名前で受けると**黙って nil**になる。両方見ている。
+- **`mode=loop` の explore は 422 `route_search_limit` で返らない**（1200m・800m・seed を変えても同じ。
+  向こうの探索予算）。loop を頼まれて 422 なら**片道で引き直す**。
+- **欠測（null）は「不明」と出す。** `/v1/samples` は3層すべて null の点が普通に返る。**0 にしない。**
+- **`204` は空タイル**（`/v1/osm/tile`）。エラーにしない。
+- **ステータスと Content-Type を見てから復号する。** 生ラスタ（`application/zstd`）と JSON の
+  エラー本文を取り違えない。`/v1/region` は `X-Raster-*` で長さを検算してから展開する。
+- **429 / 503 は `Retry-After` を見てから指数バックオフ＋ジッタ**（最大3回）。
+  UI テストで叩きすぎて **429 `request_budget_exhausted`** を実際に踏んだ。
+
+### iOS 側
+
+- **iOS の Compression / AppleArchive は zstd を扱えない**（LZFSE/LZ4/LZMA/ZLIB/Brotli/LZBITMAP だけ）。
+  `/v1/region` を読むには復号器が要るので、facebook/zstd v1.5.6 の**単一ファイル復号器**を同梱した
+  （`Sources/vendor/zstd/zstddeclib.c`・BSD-3）。**この生成物は GitHub の repo に置かれていない**
+  （`raw.githubusercontent` から直に取ると 404）。tarball を落として
+  `build/single_file_libs/create_single_file_decoder.sh` を走らせて作る。
+- **シミュレータで Keychain に SecIdentity を入れると `-34018`（A required entitlement isn't present）。**
+  Debug で署名を切っていると entitlements が埋まらないのが原因。`Hikagemichi.entitlements`
+  （`keychain-access-groups`）を足し、**シミュレータでも ad-hoc 署名する**ようにして通した。
+  署名を有効にすると、今度は UI テストの target が「Info.plist が無い」で落ちるので
+  `GENERATE_INFOPLIST_FILE: YES` が要る。
+- **証明書の有効期限は iOS からは読めない。** `SecCertificateCopyValues` も
+  `kSecOIDX509V1ValidityNotAfter` も macOS 専用で、iOS SDK には無い（`cannot find … in scope`）。
+  設定画面では subject と鍵の種類だけ出して、**期限は「通信時に分かる」と正直に書いている**。
+- **iOS には curl の `--connect-to` に当たる仕組みが無い。** ホスト名を上書きできるようにしても、
+  **DNS か サーバ証明書の SAN のどちらか**を先方に用意してもらわないと繋がらない
+  （今回は ALB の実ホスト名で SAN が出たので解決した）。**ホストを変えても検証は緩めない。**
+- **ルートCAはアプリに同梱しない。** OS の信頼設定（構成プロファイル／証明書信頼設定）側の仕事。
+  独自の TrustEvaluator も ATS の例外も書いていない。シミュレータでの確認は
+  `xcrun simctl keychain <UDID> add-root-cert root-ca.pem` で入れた。
+- **繋がらない時は理由を3つに分ける**（識別情報が無い／サーバ証明書が信頼されていない／接続できない）。
+  「繋がりません」の一言にしない（`RegionalAPI.classify`）。
+- **検索の正規化は Python 側と一字一句そろえる。** `str.isalnum()` のような言語ごとに揺れる判定を
+  使うと、長音符「ー」の扱いが Swift とズレて**検索が黙って 0 件**になる。残す字を直に並べてある
+  （`tools/build_places.py` の `norm()` と `PlaceIndex.normalize`）。
+- **`azabudai/*.json` のキーは `lng`。** `lon` で引くと**黙って None**（0 にもならない）。
+
+## 既知の未解決
+
+- **`/v1/region`（生ラスタ）は型と検算まで入れたが、実通信での復号は未確認。**
+  画面がラスタ overlay を使っていないので叩いていない。zstd の復号器自体はビルドに入っている。
+- **`/v1/plateau/*`・`/v1/lighting/*`・`/v1/osm/tile` は型だけ。** GLB / KTX2 / MVT の
+  レンダラを載せていないので、バイト列と出どころを返すところまで。
+- **テレメトリ（`POST /v1/telemetry`）は既定で送らない。** 設定で明示的に入れた時だけ。
+- **端末だけの経路は麻布台まわり（歩行グラフの bbox 内）だけ。** 外に出ると
+  「出発地か目的地が歩行者ネットワークの外です」と出る。
+- **周回（loop）の散歩は向こうが返せないので片道に落ちる。**
+- **手元の日陰率は画面に映っている区間だけで数える**（散歩コース側。影は画面＋20%しか作らない）。
 
 ## 開発メモ
 
