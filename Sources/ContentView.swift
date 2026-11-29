@@ -65,12 +65,9 @@ struct ContentView: View {
         let viewport: RegionalGroundTexture.Viewport
     }
 
-    private var prioritizesInteraction: Bool {
-        searchTarget != nil || showSettings || showCredits || routeLoading || exploreLoading
-    }
-
     private var groundRequest: GroundRequest? {
-        guard mode != .view3d, showsGroundTextures, !prioritizesInteraction, let groundViewport else { return nil }
+        guard mode != .view3d, showsGroundTextures, !showSettings, !showCredits,
+              let groundViewport else { return nil }
         return GroundRequest(revision: apiRevision, viewport: groundViewport)
     }
 
@@ -432,30 +429,43 @@ struct ContentView: View {
         groundTextures.removeAll { !images.contains($0.key.image) }
         let existing = Set(groundTextures.map(\.key)).intersection(keys)
         let label = RegionalAPI.slotLabel(slot)
+        var seen = existing
+        let pending = assets.filter { seen.insert($0.key).inserted }
         var loaded = existing.count
         groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
-        var firstError: Error?
-        for asset in assets where !existing.contains(asset.key) {
-            do {
-                try Task.checkCancellation()
-                let texture = try await RegionalGroundTexture.load(asset, revision: request.revision)
-                try Task.checkCancellation()
-                groundTextures.removeAll { $0.key.image == texture.key.image }
-                groundTextures.append(texture)
-                loaded += 1
-                groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
-            } catch {
-                try Task.checkCancellation()
-                if revalidate, (error as? RegionalAPI.Failure)?.code == "lighting_texture_revision_not_found" {
-                    return true
+        return try await withThrowingTaskGroup(of: Result<RegionalGroundTexture, Error>.self) { group in
+            for asset in pending {
+                group.addTask {
+                    do {
+                        let texture = try await RegionalGroundTexture.load(asset, revision: request.revision)
+                        return .success(texture)
+                    } catch {
+                        return .failure(error)
+                    }
                 }
-                if firstError == nil { firstError = error }
             }
+            var firstError: Error?
+            while let result = try await group.next() {
+                try Task.checkCancellation()
+                switch result {
+                case .success(let texture):
+                    groundTextures.removeAll { $0.key.image == texture.key.image }
+                    groundTextures.append(texture)
+                    loaded += 1
+                    groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
+                case .failure(let error):
+                    if revalidate, (error as? RegionalAPI.Failure)?.code == "lighting_texture_revision_not_found" {
+                        group.cancelAll()
+                        return true
+                    }
+                    if firstError == nil { firstError = error }
+                }
+            }
+            if let firstError {
+                groundStatus = "地面テクスチャ \(loaded)/\(keys.count)タイル・\(RegionalAPI.message(for: firstError))"
+            }
+            return false
         }
-        if let firstError {
-            groundStatus = "地面テクスチャ \(loaded)/\(keys.count)タイル・\(RegionalAPI.message(for: firstError))"
-        }
-        return false
     }
 
     private func loadRoute() async {

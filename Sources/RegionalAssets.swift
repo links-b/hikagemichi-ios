@@ -107,7 +107,10 @@ extension RegionalAPI {
     static func plateauTiles(bbox: BBox? = nil) async throws -> PlateauCatalog {
         var items: [URLQueryItem] = []
         if let bbox { items.append(URLQueryItem(name: "bbox", value: bbox.query)) }
-        return try await getJSON(PlateauCatalog.self, path: "/v1/plateau/tiles", items: items)
+        let query = items
+        return try await RegionalAssetBudget.shared.fetch {
+            try await getJSON(PlateauCatalog.self, path: "/v1/plateau/tiles", items: query)
+        }
     }
 
     enum MeshLOD: String { case overview, full }
@@ -144,7 +147,9 @@ extension RegionalAPI {
     /// 焼いた光のスロット一覧。**環境スナップショットのスロットとは別**
     /// （リストに在る環境スロットに焼いた光が無いことがある）。焼いた絵を出すならこちらが先。
     static func lightingSlots() async throws -> LightingSlots {
-        try await getJSON(LightingSlots.self, path: "/v1/lighting/slots", items: [])
+        try await RegionalAssetBudget.shared.fetch {
+            try await getJSON(LightingSlots.self, path: "/v1/lighting/slots", items: [])
+        }
     }
 
     struct LightingCatalog: Decodable {
@@ -216,7 +221,10 @@ extension RegionalAPI {
     static func lightingTiles(slot: String, bbox: BBox? = nil) async throws -> LightingCatalog {
         var items = [URLQueryItem(name: "slot", value: slot)]
         if let bbox { items.append(URLQueryItem(name: "bbox", value: bbox.query)) }
-        return try await getJSON(LightingCatalog.self, path: "/v1/lighting/tiles", items: items)
+        let query = items
+        return try await RegionalAssetBudget.shared.fetch {
+            try await getJSON(LightingCatalog.self, path: "/v1/lighting/tiles", items: query, timeout: slowTimeout)
+        }
     }
 
     enum LightingSurface: String { case building, ground }
@@ -317,7 +325,9 @@ extension RegionalAPI {
     }
 
     static func osmTiles() async throws -> OSMCatalog {
-        try await getJSON(OSMCatalog.self, path: "/v1/osm/tiles", items: [])
+        try await RegionalAssetBudget.shared.fetch {
+            try await getJSON(OSMCatalog.self, path: "/v1/osm/tiles", items: [])
+        }
     }
 
     /// 1枚の MVT（protobuf）。**`204` は空タイル**なので nil を返す（エラーにしない）。
@@ -327,7 +337,9 @@ extension RegionalAPI {
                      URLQueryItem(name: "x", value: String(x)),
                      URLQueryItem(name: "y", value: String(y))]
         guard let u = url(path: "/v1/osm/tile", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u, cachePolicy: .useProtocolCachePolicy)
+        let (data, http) = try await RegionalAssetBudget.shared.fetch {
+            try await getRaw(u, cachePolicy: .useProtocolCachePolicy)
+        }
         if http.statusCode == 204 || data.isEmpty { return nil }
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         guard ct.contains("vector-tile") || ct.contains("octet-stream") else {

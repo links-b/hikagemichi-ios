@@ -87,8 +87,7 @@ enum Scene3DRemoteMesh {
         guard let origin = tile.origin_world_m, origin.count == 2, origin.allSatisfy(\.isFinite) else {
             throw RegionalAPI.Failure.malformed("タイル \(tile.id) の配置座標がありません")
         }
-        // Overview is served by Lambda and is paced separately from its EC2 credit cost.
-        let data = try await budget.fetch(cost: lod == .overview ? 2 : 8, revision: revision) {
+        let data = try await budget.fetch(revision: revision) {
             try await RegionalAPI.plateauMesh(tile: tile.id, lod: lod, expectedETag: tile.lods?[lod.rawValue]?.etag)
         }
         try Task.checkCancellation()
@@ -161,13 +160,15 @@ enum Scene3DBakedLighting {
         for (surface, png, meshTag) in [(RegionalAPI.LightingSurface.building, buildingPNG, building.mesh?.etag),
                                        (.ground, groundPNG, ground.mesh?.etag)] {
             try Task.checkCancellation()
-            let mesh = try await budget.fetch(revision: revision) {
-                try await RegionalAPI.lightingMesh(tile: tile.tile, surface: surface, atlas: atlas, expectedETag: meshTag)
+            async let pendingMesh = budget.fetch(revision: revision) {
+                try await RegionalAPI.lightingMesh(tile: tile.tile, surface: surface,
+                                                   atlas: atlas, expectedETag: meshTag)
             }
-            let texture = try await budget.fetch(revision: revision) {
+            async let pendingTexture = budget.fetch(revision: revision) {
                 try await RegionalAPI.lightingTexture(slot: slot, tile: tile.tile, surface: surface,
-                                                      format: .png, revision: png.revision, expectedETag: png.etag)
+                                                       format: .png, revision: png.revision, expectedETag: png.etag)
             }
+            let (mesh, texture) = try await (pendingMesh, pendingTexture)
             guard texture.atlas == atlas else {
                 throw RegionalAPI.Failure.malformed("照明テクスチャの atlas が目録と一致しません")
             }

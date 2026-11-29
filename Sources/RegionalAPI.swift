@@ -161,7 +161,8 @@ enum RegionalAPI {
     }
 
     static func message(for error: Error) -> String {
-        (error as? Failure ?? classify(error)).description
+        if let throttle = error as? AssetThrottled { return throttle.localizedDescription }
+        return (error as? Failure ?? classify(error)).description
     }
 
     static func slotLabel(_ slot: String) -> String {
@@ -177,11 +178,21 @@ enum RegionalAPI {
 
     private struct ErrorBody: Decodable { let error: String }
 
+    struct AssetThrottled: LocalizedError {
+        let retryAfter: Double
+        var errorDescription: String? { "アセット配信が混み合っています" }
+    }
+
     // MARK: - GET 1本（リトライはここだけ）
 
     /// 最大3回（初回＋2回）。`Retry-After` を見てから指数バックオフ＋ジッタ。
     /// `429` / `503` だけ再試行する。`4xx` は入力の問題なのでそのまま返す。
     private static let maxAttempts = 3
+    private static let assetPaths: Set<String> = [
+        "/v1/osm/tiles", "/v1/osm/tile",
+        "/v1/plateau/tiles", "/v1/plateau/mesh", "/v1/plateau/buildings",
+        "/v1/lighting/slots", "/v1/lighting/tiles", "/v1/lighting/mesh", "/v1/lighting/texture"
+    ]
 
     static func getRaw(_ url: URL, timeout: TimeInterval = RegionalAPI.timeout,
                        cachePolicy: URLRequest.CachePolicy = .reloadIgnoringLocalCacheData)
@@ -211,12 +222,18 @@ enum RegionalAPI {
 
             // 本文は普通のエラーだけ JSON。エッジの拒否は形が違うので、読めなくても落ちない。
             let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
+            let after = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                .flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            if (http.statusCode == 429 && (code == "asset_budget_exhausted"
+                    || (after != nil && assetPaths.contains(url.path))))
+                || (http.statusCode == 503 && code == "asset_delivery_busy") {
+                throw AssetThrottled(retryAfter: min(60, after ?? 1))
+            }
 
             // Expensive requests may already have spent credits before this error.
             // Their callers wait for a refill instead of immediately spending again.
             let retriable = (http.statusCode == 429 && code != "request_budget_exhausted") || http.statusCode == 503
             if retriable, attempt < maxAttempts {
-                let after = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
                 // Retry-After が無ければ 0.4s → 0.8s の指数、どちらにもジッタを足す
                 let base = after ?? (0.4 * pow(2, Double(attempt - 1)))
                 let wait = min(base, 3) + Double.random(in: 0...0.25)

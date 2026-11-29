@@ -320,10 +320,7 @@ private final class Scene3DCoordinator {
 
         var firstError: Error?
         try await withThrowingTaskGroup(of: TileResult.self) { group in
-            var remaining = pending.makeIterator()
-            for _ in 0..<2 {
-                if let tile = remaining.next() { enqueue(tile, revision: revision, in: &group) }
-            }
+            for tile in pending { enqueue(tile, revision: revision, in: &group) }
             while let item = try await group.next() {
                 try Task.checkCancellation()
                 switch item.result {
@@ -335,7 +332,6 @@ private final class Scene3DCoordinator {
                     }
                 }
                 status.summary = "\(title)・\(loadedTiles.count)/\(total)タイル"
-                if let tile = remaining.next() { enqueue(tile, revision: revision, in: &group) }
             }
         }
         if loadedTiles.isEmpty, let firstError { throw firstError }
