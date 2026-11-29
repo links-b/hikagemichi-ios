@@ -18,7 +18,11 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     func start() {
-        manager.requestWhenInUseAuthorization()
+        // デモ・スクリーンショット時は許可ダイアログを出さず、会場の座標で動かす
+        if ProcessInfo.processInfo.arguments.contains("-autocourse") { return }
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+        }
         manager.startUpdatingLocation()
     }
 

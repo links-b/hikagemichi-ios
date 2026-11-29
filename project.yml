@@ -26,3 +26,24 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: "NO"
+  HikagemichiUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Hikagemichi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.gashin.hikagemichi.uitests
+        TEST_TARGET_NAME: Hikagemichi
+schemes:
+  Hikagemichi:
+    build:
+      targets:
+        Hikagemichi: all
+        HikagemichiUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [HikagemichiUITests]

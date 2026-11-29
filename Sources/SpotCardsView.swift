@@ -12,14 +12,15 @@ struct SpotCardsView: View {
                     SpotCard(course: course, spot: spot, number: idx + 1,
                              isSelected: idx == selectedIndex)
                         .id(idx)
-                        .containerRelativeFrame(.horizontal, count: 1, spacing: 12)
+                        .containerRelativeFrame(.horizontal, count: 1, span: 1, spacing: 12)
                         .onTapGesture { selectedIndex = idx }
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, 16)
         }
+        .safeAreaPadding(.horizontal, 16)
         .scrollTargetBehavior(.viewAligned)
+        .frame(height: 148)                 // ScrollView が縦に伸びてカードが宙に浮くのを止める
         .scrollPosition(id: Binding(
             get: { Optional(selectedIndex) },
             set: { if let v = $0, v != selectedIndex { selectedIndex = v } }))

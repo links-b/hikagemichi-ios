@@ -11,6 +11,9 @@ struct ContentView: View {
     @State private var liveShadeRatio: Double? = nil
     @State private var showCredits = false
     @State private var computing = false
+    @State private var apiSun: CoursesResponse.Sun? = nil
+    @State private var isLive = false
+    @State private var fetchTask: Task<Void, Never>? = nil
 
     private let repo = CourseRepository.shared
 
@@ -31,8 +34,14 @@ struct ContentView: View {
         .task {
             location.start()
             await recomputeShadows()
+            // デモ・スクリーンショット用: 起動直後にコースを1本選んだ状態にする
+            if ProcessInfo.processInfo.arguments.contains("-autocourse") { pickCourse() }
+            await fetchFromAPI()
         }
-        .onChange(of: hour) { _, _ in Task { await recomputeShadows() } }
+        .onChange(of: hour) { _, _ in
+            Task { await recomputeShadows() }   // 手元の計算で即座に影を描き直す
+            scheduleFetch()                      // API の実測値はあとから上書きする
+        }
         .onChange(of: course?.id) { _, _ in Task { await recomputeRatio() } }
     }
 
@@ -46,7 +55,7 @@ struct ContentView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
-                    Text("\(Fmt.meters(Double(course.distance_m)))・\(course.duration_min)分・日陰率 \(Fmt.percent(liveShadeRatio ?? course.shade_ratio))")
+                    Text(summaryLine(course))
                         .font(.footnote)
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(2)
@@ -56,7 +65,9 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分、日陰率\(Fmt.percent(liveShadeRatio ?? course.shade_ratio))")
+                .accessibilityLabel("\(course.name)。距離\(Fmt.meters(Double(course.distance_m)))、所要\(course.duration_min)分、"
+                    + "\(timeLabel)時点の日陰率\(Fmt.percent(shadeRatio(course)))、太陽高度\(Int(sunAltitude.rounded()))度。"
+                    + (isLive ? "最新のデータです。" : "端末に入っているデータです。"))
             }
             Spacer(minLength: 0)
             Button { showCredits = true } label: {
@@ -120,6 +131,9 @@ struct ContentView: View {
                 Text(sunLabel)
                     .font(.footnote)
                     .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityLabel(sunAltitude <= 3
+                        ? "太陽が低く、影が長すぎます"
+                        : "太陽高度\(Int(sunAltitude.rounded()))度")
             }
             Slider(value: $hour, in: 5...19, step: 0.25)
                 .tint(Color(white: 0.45))
@@ -134,16 +148,56 @@ struct ContentView: View {
         return String(format: "%d:%02d", h, m)
     }
 
+    /// API が返した太陽高度を優先し、無ければ手元の計算値。
+    private var sunAltitude: Double { apiSun?.elevation_deg ?? sun?.altitudeDeg ?? 0 }
+
     private var sunLabel: String {
-        guard let sun else { return "" }
-        if sun.altitudeDeg <= 3 { return "太陽が低く、影が長すぎます" }
-        return "太陽高度 \(Int(sun.altitudeDeg.rounded()))°"
+        if sunAltitude <= 3 { return "太陽が低く、影が長すぎます" }
+        return "太陽高度 \(Int(sunAltitude.rounded()))°"
+    }
+
+    /// API の実測値 → 手元の計算値 → データ同梱の基準値 の順。
+    private func shadeRatio(_ c: Course) -> Double? {
+        c.shade_ratio_now ?? liveShadeRatio ?? c.shade_ratio
+    }
+
+    private func summaryLine(_ c: Course) -> String {
+        "\(Fmt.meters(Double(c.distance_m)))・\(c.duration_min)分・"
+            + "日陰率 \(Fmt.percent(shadeRatio(c)))（\(timeLabel)）"
+            + (isLive ? "" : "・端末のデータ")
+    }
+
+    // MARK: - API
+
+    /// スライダーを動かすたびに叩かないよう、少し置いてから1回だけ取りに行く。
+    private func scheduleFetch() {
+        fetchTask?.cancel()
+        fetchTask = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { return }
+            await fetchFromAPI()
+        }
+    }
+
+    private func fetchFromAPI() async {
+        let at = Self.date(for: hour)
+        let here = location.coordinate
+        guard let resp = await repo.refreshFromAPI(lat: here.latitude, lon: here.longitude, at: at) else {
+            isLive = false
+            return
+        }
+        apiSun = resp.sun
+        isLive = true
+        // いま選んでいるコースを、同じ id の新しい方（shade_points つき）に差し替える
+        if let id = course?.id, let fresh = repo.courses.first(where: { $0.id == id }) {
+            course = fresh
+        }
     }
 
     // MARK: - 動き
 
     private func pickCourse() {
-        let ranked = repo.courses(nearestTo: location.coordinate.latitude,
+        let ranked = repo.rankedCourses(nearestTo: location.coordinate.latitude,
                                   longitude: location.coordinate.longitude)
         guard !ranked.isEmpty else { return }
         // 近い順の上位3本のうち、いまの時刻でいちばん日陰の多いものを選ぶ。

@@ -29,6 +29,14 @@ struct Course: Decodable, Identifiable, Hashable {
     let polyline: [[Double]]
     let spots: [Spot]
 
+    // --- API から来たときだけ入る ---
+    /// その時刻の実測の日陰率
+    let shade_ratio_now: Double?
+    /// 25m 間隔のルート上の点。日陰かどうかで線を塗り分ける
+    let shade_points: [ShadePoint]?
+    let distance_from_you_m: Double?
+    let rank: Int?
+
     var coordinates: [CLLocationCoordinate2D] {
         polyline.compactMap { p in
             p.count >= 2 ? CLLocationCoordinate2D(latitude: p[0], longitude: p[1]) : nil
@@ -42,6 +50,14 @@ struct Course: Decodable, Identifiable, Hashable {
 }
 
 struct CourseFile: Decodable { let courses: [Course] }
+
+/// ルート上の1点が日陰か日向か
+struct ShadePoint: Decodable {
+    let lat: Double
+    let lon: Double
+    let shade: Bool
+    var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
+}
 
 /// PLATEAU の建物。影を落とすのに必要な最小限（底面の輪郭と高さ）だけ持つ。
 struct Building: Decodable {

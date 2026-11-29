@@ -29,9 +29,10 @@ struct MapScreen: UIViewRepresentable {
         map.showsUserLocation = true
         map.showsCompass = false
         map.showsScale = false
-        map.pointOfInterestFilter = .init(including: [.park, .publicTransport])
+        map.pointOfInterestFilter = .excludingAll   // 白ベース。彩度のある色は3つだけ
         let config = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         config.showsTraffic = false
+        config.pointOfInterestFilter = .excludingAll
         map.preferredConfiguration = config
         map.isAccessibilityElement = true
         map.accessibilityLabel = "地図。現在地のまわりの日陰と散歩コースを表示します。"
@@ -52,33 +53,39 @@ struct MapScreen: UIViewRepresentable {
             c.shadowSignature = shadows.signature
         }
 
-        // ルート
-        if c.routeCourseID != course?.id {
-            map.removeOverlays(map.overlays.filter { $0 is RoutePolyline })
+        // ルート（コースが変わったとき、または日向日陰の塗り分けが変わったときに引き直す）
+        let routeSig = (course?.id ?? "-") + "/" + (course?.shadeSignature ?? "-")
+        if c.routeSignature != routeSig {
+            map.removeOverlays(map.overlays.filter { $0 is RoutePolyline || $0 is RouteCasingPolyline })
             map.removeAnnotations(map.annotations.filter { $0 is SpotAnnotation })
             if let course {
-                var coords = course.coordinates
-                if coords.count >= 2 {
-                    let line = RoutePolyline(coordinates: &coords, count: coords.count)
-                    map.addOverlay(line, level: .aboveRoads)
-                }
+                // 白い縁取りを下に敷く（グレーの地図と影の上でも線が読めるように）
+                map.addOverlays(course.routeCasing(), level: .aboveRoads)
+                map.addOverlays(course.routeOverlays(), level: .aboveRoads)
                 let anns = course.spots.enumerated().map { SpotAnnotation(spot: $1, index: $0) }
                 map.addAnnotations(anns)
-                if coords.count >= 2 {
+                var coords = course.coordinates
+                if coords.count >= 2, c.zoomedCourseID != course.id {
                     let rect = MKPolyline(coordinates: &coords, count: coords.count).boundingMapRect
-                    map.setVisibleMapRect(rect, edgePadding: .init(top: 120, left: 48, bottom: 300, right: 48),
+                    map.setVisibleMapRect(rect, edgePadding: .init(top: 150, left: 48, bottom: 340, right: 48),
                                           animated: true)
+                    c.zoomedCourseID = course.id
                 }
             }
-            c.routeCourseID = course?.id
-            c.selected = -1
+            // コースを切り替えた直後は、全体が入るように合わせた画角を
+            // スポット1番への寄りで潰さない
+            c.selected = selectedIndex
+            for case let a as SpotAnnotation in map.annotations {
+                (map.view(for: a) as? SpotPinView)?.applySelection(a.index == selectedIndex)
+            }
+            c.routeSignature = routeSig
         }
 
         // 選択中のスポット
         if c.selected != selectedIndex, course != nil {
             c.selected = selectedIndex
             for case let a as SpotAnnotation in map.annotations {
-                map.view(for: a)?.applySelection(a.index == selectedIndex)
+                (map.view(for: a) as? SpotPinView)?.applySelection(a.index == selectedIndex)
                 if a.index == selectedIndex {
                     map.setCenter(a.coordinate, animated: true)
                 }
@@ -89,7 +96,8 @@ struct MapScreen: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         let parent: MapScreen
         var shadowSignature: String = "init"
-        var routeCourseID: String? = "init"
+        var routeSignature: String? = "init"
+        var zoomedCourseID: String? = nil
         var selected: Int = -1
         init(_ parent: MapScreen) { self.parent = parent }
 
@@ -101,9 +109,21 @@ struct MapScreen: UIViewRepresentable {
                 r.lineWidth = 0
                 return r
             }
+            if let casing = overlay as? RouteCasingPolyline {
+                let r = MKPolylineRenderer(polyline: casing)
+                r.strokeColor = UIColor.white.withAlphaComponent(0.95)
+                r.lineWidth = 13
+                r.lineCap = .round
+                r.lineJoin = .round
+                return r
+            }
             if let line = overlay as? RoutePolyline {
                 let r = MKPolylineRenderer(polyline: line)
-                r.strokeColor = Theme.routeBlueUI
+                switch line.isShade {
+                case .some(true):  r.strokeColor = Theme.routeShadeUI
+                case .some(false): r.strokeColor = Theme.routeSunUI
+                case .none:        r.strokeColor = Theme.routeBlueUI
+                }
                 r.lineWidth = 7
                 r.lineCap = .round
                 r.lineJoin = .round
@@ -141,7 +161,11 @@ final class ShadowPolygon: MKPolygon {
         self.init(coordinates: buf, count: n)
     }
 }
-final class RoutePolyline: MKPolyline {}
+final class RouteCasingPolyline: MKPolyline {}
+final class RoutePolyline: MKPolyline {
+    /// 日陰の区間か（nil＝塗り分けの情報が無い＝一色で引く）
+    var isShade: Bool? = nil
+}
 
 extension Array where Element == MKPolygon {
     /// 影を入れ替えるべきかの判定に使う軽い指紋
@@ -189,5 +213,50 @@ final class SpotPinView: MKAnnotationView {
         layer.borderColor = (selected ? Theme.routeBlueUI : UIColor(white: 0.15, alpha: 1)).cgColor
         transform = selected ? CGAffineTransform(scaleX: 1.22, y: 1.22) : .identity
         accessibilityTraits = selected ? [.button, .selected] : [.button]
+    }
+}
+
+extension Course {
+    /// 日向日陰の塗り分けが変わったかを見るための指紋
+    var shadeSignature: String {
+        guard let pts = shade_points, !pts.isEmpty else { return "plain" }
+        var bits = 0
+        for (i, p) in pts.enumerated() where p.shade { bits &+= (i &+ 1) }
+        return "\(pts.count)-\(bits)"
+    }
+
+    /// ルートの下に敷く白い縁取り
+    func routeCasing() -> [RouteCasingPolyline] {
+        var coords = (shade_points?.map(\.coordinate) ?? coordinates)
+        guard coords.count >= 2 else { return [] }
+        return [RouteCasingPolyline(coordinates: &coords, count: coords.count)]
+    }
+
+    /// shade_points があれば日陰＝濃い青・日向＝薄い青で区間ごとに引く。
+    /// 無ければ一色の青で1本引く（オフライン時）。
+    func routeOverlays() -> [RoutePolyline] {
+        if let pts = shade_points, pts.count >= 2 {
+            var lines: [RoutePolyline] = []
+            var runStart = 0
+            for i in 1...pts.count {
+                let ended = (i == pts.count) || (pts[i].shade != pts[runStart].shade)
+                if ended {
+                    // 区間の切れ目でも線がつながるよう、次の点まで含める
+                    let upper = min(i, pts.count - 1)
+                    var coords = (runStart...upper).map { pts[$0].coordinate }
+                    if coords.count >= 2 {
+                        let line = RoutePolyline(coordinates: &coords, count: coords.count)
+                        line.isShade = pts[runStart].shade
+                        lines.append(line)
+                    }
+                    runStart = i
+                    if runStart >= pts.count { break }
+                }
+            }
+            return lines
+        }
+        var coords = coordinates
+        guard coords.count >= 2 else { return [] }
+        return [RoutePolyline(coordinates: &coords, count: coords.count)]
     }
 }
