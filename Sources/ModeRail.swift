@@ -11,21 +11,16 @@ struct ModeRail: View {
     @Binding var mode: ContentView.Mode
 
     var body: some View {
-        // Apple のマップの操作群と同じで、**3つを1枚の板にまとめる**。
-        // 丸い箱を3つ浮かせると、同じ系統の操作に見えず安っぽくなる。
-        VStack(spacing: 0) {
-            ForEach(Array(ContentView.Mode.allCases.enumerated()), id: \.element.id) { i, m in
-                if i > 0 {
-                    PanelDivider(inset: 10).padding(.trailing, 10)
-                }
+        // 板も影も敷かない（本人の指示）。地図の上に3つのアイコンが直接並ぶ。
+        // 読めなくならないよう、選んでいない方は白の丸、選んだ方は青の丸にする。
+        VStack(spacing: 10) {
+            ForEach(ContentView.Mode.allCases, id: \.id) { m in
                 Button { mode = m } label: { item(m, on: m == mode) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(m.a11yLabel)
                     .accessibilityAddTraits(m == mode ? [.isButton, .isSelected] : [.isButton])
             }
         }
-        .frame(width: 60)
-        .floatingPanel()
     }
 
     private func item(_ m: ContentView.Mode, on: Bool) -> some View {
@@ -39,15 +34,10 @@ struct ModeRail: View {
             }
         }
         .foregroundStyle(on ? Color.white : Theme.ink)
-        .frame(width: 60, height: 56)
-        .background {
-            if on {
-                RoundedRectangle(cornerRadius: Theme.floatRadius - 5, style: .continuous)
-                    .fill(Theme.routeBlue)
-                    .padding(4)
-            }
-        }
-        .contentShape(Rectangle())
+        .frame(width: 54, height: 54)
+        .background(on ? AnyShapeStyle(Theme.routeBlue) : AnyShapeStyle(.regularMaterial),
+                    in: Circle())
+        .contentShape(Circle())
         .animation(.easeOut(duration: 0.16), value: on)
     }
 
