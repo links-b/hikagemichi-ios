@@ -156,6 +156,10 @@ extension RegionalAPI {
             let height: Int?
             let compression: String?
             let mip_levels: Int?
+
+            var revision: String? {
+                URLComponents(string: path ?? "")?.queryItems?.first { $0.name == "revision" }?.value
+            }
         }
         struct MeshEntry: Decodable {
             let path: String?
@@ -254,7 +258,7 @@ extension RegionalAPI {
         let format: LightingFormat
     }
 
-    /// 焼いたテクスチャ。`revision` を付けると1年キャッシュできる（付けないと5分）。
+    /// 焼いたテクスチャ。版が指定されていれば、カタログが示す画像を取得する。
     static func lightingTexture(slot: String, tile: String, surface: LightingSurface,
                                 format: LightingFormat = .ktx2,
                                 revision: String? = nil) async throws -> LightingTexture {
@@ -264,10 +268,12 @@ extension RegionalAPI {
                      URLQueryItem(name: "format", value: format.rawValue)]
         if let revision { items.append(URLQueryItem(name: "revision", value: revision)) }
         guard let u = url(path: "/v1/lighting/texture", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u)
-        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        let wanted = (format == .ktx2) ? "ktx2" : "png"
-        guard ct.contains(wanted) else { throw Failure.malformed("Content-Type が \(ct.isEmpty ? "不明" : ct)") }
+        let (data, http) = try await getRaw(u, timeout: slowTimeout)
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?
+            .components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+        guard http.statusCode == 200, contentType == "image/\(format.rawValue)", !data.isEmpty else {
+            throw Failure.malformed("照明テクスチャの応答が不正です（HTTP \(http.statusCode)、\(contentType ?? "Content-Type 不明")）")
+        }
         return LightingTexture(bytes: data,
                                atlas: http.value(forHTTPHeaderField: "X-Lighting-Atlas"),
                                etag: http.value(forHTTPHeaderField: "ETag"),

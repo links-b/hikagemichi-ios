@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct CreditsView: View {
+    static let mapAttribution = "© OpenStreetMap contributors（ODbL）／PLATEAU 2022 東京23区（加工済み）／LINKS:POWER of DATA x DATA 2026ハッカソンイベント"
+
     @Environment(\.dismiss) private var dismiss
     /// チームAPI が返した帰属表示。**サーバの文字列をそのまま出す**（自分で書き換えない）
     @State private var serverAttribution: [String] = []

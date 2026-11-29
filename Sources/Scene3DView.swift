@@ -46,12 +46,14 @@ struct Scene3DRoute: Equatable {
     }
 }
 
-/// 測った値（画面の右上に出す。推測ではなく実測だけ）
+/// 3D 画面の表示状態と実測値。
 final class Scene3DStats: ObservableObject {
     @Published var fps: Double = 0
     @Published var firstFrameMs: Double = 0
     @Published var sourceLabel: String = "—"
     @Published var sunAltitude: Double = 0
+    @Published var canUseBakedLighting = false
+    @Published var bakedLightingStatus: String?
 }
 
 /// **PLATEAU の建物を立ち上げて、本物の太陽の向きで影を落とす 3D 画面。**
@@ -78,11 +80,12 @@ struct Scene3DView: View {
     var buildingLimit: Int = 6000
 
     @State private var hour: Double = Scene3DView.initialHour()
+    @State private var bakedLighting = false
     @StateObject private var stats = Scene3DStats()
 
     var body: some View {
         ZStack(alignment: .top) {
-            Scene3DContainer(center: center, route: route, hour: hour,
+            Scene3DContainer(center: center, route: route, hour: hour, bakedLighting: bakedLighting,
                              radiusMeters: radiusMeters, buildingLimit: buildingLimit,
                              stats: stats)
                 .ignoresSafeArea()
@@ -90,15 +93,18 @@ struct Scene3DView: View {
                 .accessibilityValue(voiceOverValue)
 
             VStack(spacing: 0) {
-                header
                 Spacer(minLength: 0)
-                controls
+                VStack(spacing: 0) {
+                    header
+                    controls
+                }
+                .background(.regularMaterial)
             }
         }
         .background(Theme.surface)
     }
 
-    // MARK: - 上の帯
+    // MARK: - 表示情報
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -123,7 +129,6 @@ struct Scene3DView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.regularMaterial)
     }
 
     // MARK: - 下のスライダー（2D 画面と同じ 5〜19時・15分刻み）
@@ -147,16 +152,24 @@ struct Scene3DView: View {
                 .accessibilityLabel("時刻")
                 .accessibilityValue(timeLabel)
                 .accessibilityHint("動かすと建物の影が動きます")
-            Text("PLATEAU 2022 東京23区（加工済み）の建物に、太陽の位置から影を落としています")
+            if stats.canUseBakedLighting {
+                Toggle("ベイク済み照明", isOn: $bakedLighting)
+                    .font(.subheadline)
+                    .controlSize(.small)
+            }
+            if bakedLighting, let status = stats.bakedLightingStatus {
+                Text(status)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+            Text(CreditsView.mapAttribution)
                 .font(.caption2)
                 .foregroundStyle(Color(white: 0.45))
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(.regularMaterial)
     }
 
     private var isNight: Bool { stats.sunAltitude <= 0 }
@@ -204,11 +217,11 @@ struct Scene3DView: View {
 
 // MARK: - SceneKit
 
-/// SceneKit 側。SwiftUI からは「中心・ルート・時刻」の3つだけが降りてくる。
 struct Scene3DContainer: UIViewRepresentable {
     let center: CLLocationCoordinate2D
     let route: Scene3DRoute?
     let hour: Double
+    let bakedLighting: Bool
     let radiusMeters: Double
     let buildingLimit: Int
     let stats: Scene3DStats
@@ -229,6 +242,7 @@ struct Scene3DContainer: UIViewRepresentable {
     func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.setSun(date: Scene3DView.date(for: hour))
         context.coordinator.setRoute(route)
+        context.coordinator.setBakedLighting(bakedLighting)
     }
 
     static func dismantleUIView(_ view: SCNView, coordinator: Scene3DCoordinator) {
@@ -247,8 +261,12 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
     private let sunNode = SCNNode()
     private let ambientNode = SCNNode()
     private let cameraNode = SCNNode()
+    private let groundNode = SCNNode()
     private var buildingsNode: SCNNode?
     private var buildingLoad: Task<Void, Never>?
+    private let bakedLightingNode = SCNNode()
+    private var bakedLightingLoad: Task<Void, Never>?
+    private var bakedLightingEnabled = false
     private var routeNode: SCNNode?
     private var currentRoute: Scene3DRoute?
     private weak var view: SCNView?
@@ -283,6 +301,8 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         buildLights()
         buildCamera(in: view)
         buildBundledBuildings()
+        bakedLightingNode.isHidden = true
+        scene.rootNode.addChildNode(bakedLightingNode)
 
         view.scene = scene
         view.pointOfView = cameraNode
@@ -313,12 +333,11 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         let side = CGFloat(radiusMeters * 14)
         let plane = SCNPlane(width: side, height: side)
         plane.materials = [Scene3DGeometry.groundMaterial()]
-        let node = SCNNode(geometry: plane)
-        node.eulerAngles.x = -.pi / 2
-        node.position = SCNVector3(0, 0, 0)
-        node.name = "ground"
-        node.castsShadow = false
-        scene.rootNode.addChildNode(node)
+        groundNode.geometry = plane
+        groundNode.eulerAngles.x = -.pi / 2
+        groundNode.name = "ground"
+        groundNode.castsShadow = false
+        scene.rootNode.addChildNode(groundNode)
     }
 
     private func buildLights() {
@@ -412,6 +431,7 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
                 self.scene.rootNode.addChildNode(result.node)
                 self.buildingsNode = result.node
                 self.stats.sourceLabel = Scene3DSource.regionalUSDZ(tiles: result.tiles).label
+                self.stats.canUseBakedLighting = true
             } catch {
                 if !Task.isCancelled {
                     Perf.log("Scene3D: USDZ を読み込めませんでした（\(error.localizedDescription)）")
@@ -422,6 +442,78 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
 
     func cancelBuildingLoad() {
         buildingLoad?.cancel()
+        bakedLightingLoad?.cancel()
+    }
+
+    func setBakedLighting(_ enabled: Bool) {
+        guard bakedLightingEnabled != enabled else { return }
+        bakedLightingEnabled = enabled
+        bakedLightingLoad?.cancel()
+        if !enabled { bakedLightingNode.childNodes.forEach { $0.removeFromParentNode() } }
+        updateBakedLightingVisibility()
+        guard enabled else { return }
+
+        bakedLightingLoad = Task { @MainActor [weak self, bbox = buildingBounds, frame] in
+            self?.stats.bakedLightingStatus = "ベイク済み照明を確認中…"
+            do {
+                let (slot, tiles) = try await Scene3DBakedLighting.catalog(bbox: bbox)
+                let label = Self.bakedLightingTimeLabel(slot)
+                for (index, tile) in tiles.enumerated() {
+                    try Task.checkCancellation()
+                    if index > 0 { try await Task.sleep(for: Scene3DBakedLighting.tileRefillInterval) }
+                    do {
+                        let node = try await Self.loadBakedTile(tile, slot: slot, frame: frame)
+                        try Task.checkCancellation()
+                        self?.bakedLightingNode.addChildNode(node)
+                        self?.updateBakedLightingVisibility()
+                    } catch {
+                        try Task.checkCancellation()
+                        Perf.log("Scene3D: 照明タイル \(tile.tile) を読み込めませんでした（\(error)）")
+                    }
+                    let loaded = self?.bakedLightingNode.childNodes.count ?? 0
+                    self?.stats.bakedLightingStatus = "\(label)・\(loaded)/\(tiles.count)タイル"
+                }
+                if self?.bakedLightingNode.childNodes.isEmpty == true {
+                    self?.stats.bakedLightingStatus = "ベイク済み照明を取得できませんでした"
+                }
+            } catch {
+                if !Task.isCancelled {
+                    self?.stats.bakedLightingStatus = "ベイク済み照明を取得できませんでした"
+                    Perf.log("Scene3D: ベイク済み照明を読み込めませんでした（\(error)）")
+                }
+            }
+        }
+    }
+
+    private func updateBakedLightingVisibility() {
+        bakedLightingNode.isHidden = !bakedLightingEnabled
+        let loaded = Set(bakedLightingNode.childNodes.compactMap(\.name))
+        // 配信される地面メッシュは y = -0.4 m。同梱の平面を下げて隠さないようにする。
+        groundNode.position.y = bakedLightingEnabled && !loaded.isEmpty ? -0.45 : 0
+        buildingsNode?.childNodes.forEach { tile in
+            tile.isHidden = bakedLightingEnabled && tile.name.map(loaded.contains) == true
+        }
+    }
+
+    private static func loadBakedTile(_ tile: RegionalAPI.LightingCatalog.Tile, slot: String,
+                                      frame: Scene3DFrame) async throws -> SCNNode {
+        do {
+            return try await Scene3DBakedLighting.load(tile, slot: slot, frame: frame)
+        } catch let failure as RegionalAPI.Failure where failure.status == 429 {
+            try await Task.sleep(for: Scene3DBakedLighting.tileRefillInterval)
+            return try await Scene3DBakedLighting.load(tile, slot: slot, frame: frame)
+        }
+    }
+
+    private static func bakedLightingTimeLabel(_ slot: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        guard let date = formatter.date(from: slot) else { return slot }
+        formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
+        formatter.dateFormat = "M/d HH:mm 'JST'"
+        return formatter.string(from: date)
     }
 
     // MARK: - 太陽
