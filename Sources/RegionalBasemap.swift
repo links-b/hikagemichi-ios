@@ -19,11 +19,12 @@ final class RegionalBasemap: MKTileOverlay {
         source = catalog.flatMap(Source.init)
         self.onError = onError
         super.init(urlTemplate: nil)
-        // **Apple の地図を消してはいけない。** true にすると、AWS のタイルが1枚も
-        // 取れなかった時に下に何も無く、画面が真っ白になる（2026-11-29 に実機で発生）。
-        // false にして AWS のタイルを「上に重ねる」形にすれば、取れた所は AWS の絵、
-        // 取れなかった所は Apple の地図がそのまま見える。
-        canReplaceMapContent = false
+        // **AWS のタイルで地図を置き換える。** false（＝Apple の地図の上に重ねる）だと
+        // 画面の隅に Apple の「Maps / Legal」が出て、Apple 地図アプリに見えてしまう。
+        // 置き換えてよいのは、このオーバーレイを**カタログが来てからしか敷かない**
+        // （MapScreen.installBasemap のガード）ようにしたから。カタログが無いまま
+        // 置き換えると、2026-11-29 に実機で起きたように画面が真っ白になる。
+        canReplaceMapContent = true
         tileSize = CGSize(width: Self.canvasSize, height: Self.canvasSize)
         minimumZ = 0
         maximumZ = 22

@@ -620,11 +620,34 @@ struct ContentView: View {
                     exploreJobStatus = nil
                 }
             }
+            // **1回で諦めない。** AWS の周回探索は距離と乱数しだいで 422 を返す
+            // （2026-11-29 実測: 同じ地点で 1000m と 2000m は通るのに 1500m だけ
+            //  route_search_limit で落ちる）。本人からすれば「散歩を押しただけ」なので、
+            //  距離を少しずらして何度か試してから失敗と言う。
+            let attempts: [Int] = [distanceM,
+                                   max(900, distanceM - 250),
+                                   min(5000, distanceM + 400),
+                                   max(900, distanceM - 500)]
+            var lastError: Error?
             do {
-                let route = try await RegionalAPI.explore(from: origin, distanceM: distanceM, mode: mode) { status in
-                    if !Task.isCancelled { exploreJobStatus = status }
+                var got: RegionalAPI.WalkingRoute?
+                for (i, d) in attempts.enumerated() {
+                    try Task.checkCancellation()
+                    do {
+                        got = try await RegionalAPI.explore(from: origin, distanceM: d, mode: mode,
+                                                            seed: UInt32.random(in: 1...UInt32.max)) { status in
+                            if !Task.isCancelled { exploreJobStatus = status }
+                        }
+                        break
+                    } catch {
+                        lastError = error
+                        let code = (error as? RegionalAPI.Failure)?.code
+                        guard code == "route_search_limit" || code == "walking_route_not_found",
+                              i < attempts.count - 1 else { throw error }
+                    }
                 }
                 try Task.checkCancellation()
+                guard let route = got else { throw lastError ?? RegionalAPI.Failure.unsupported("経路が見つかりません") }
                 course = try Course(route: route, mode: mode)
             } catch {
                 if !Task.isCancelled {
