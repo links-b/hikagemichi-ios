@@ -1,9 +1,27 @@
 import XCTest
 
 final class DemoFlowUITests: XCTestCase {
+    func testModeRailKeepsNavigationAvailableIn3D() {
+        let app = XCUIApplication()
+        app.launch()
+        let destination = app.buttons["行き先を検索"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+
+        app.buttons["3D表示"].tap()
+        XCTAssertTrue(app.buttons["PLATEAU"].waitForExistence(timeout: 10))
+        XCTAssertFalse(destination.exists)
+
+        app.buttons["散歩コース"].tap()
+        XCTAssertTrue(app.buttons["この距離で散歩を作る"].waitForExistence(timeout: 10))
+
+        app.buttons["2点間のルート"].tap()
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+    }
+
     func testSearchThenCompareRoutes() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments.append("-diag")
         app.launch()
         let destination = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "行き先を検索")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 15))
@@ -62,7 +80,7 @@ final class DemoFlowUITests: XCTestCase {
     private func selectPlace(_ name: String, using button: XCUIElement, in app: XCUIApplication) throws {
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
-        let field = app.textFields["行き先の名前"]
+        let field = app.textFields["place-search-query"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         let missingIdentity = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "クライアント証明書が入っていない")).firstMatch
