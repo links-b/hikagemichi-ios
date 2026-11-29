@@ -6,7 +6,7 @@ import CoreLocation
 enum RegionalAPI {
 
     /// 差し替え可能にしておく（運営から別ホストを渡されたとき用）
-    static let host = "regional-api.test"
+    static let host = "tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com"
 
     /// Keychain に入れたクライアント識別情報のラベル
     static let identityLabel = "tech.gashin.hikagemichi.regional"

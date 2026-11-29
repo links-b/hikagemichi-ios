@@ -94,11 +94,11 @@ _tools/hikagemichi/hkm status    # Regional API の疎通確認
 
 二点間比較は `GET /v1/routes/walking` を `profile=walking` と `profile=shade` で呼びます。日射プロファイルには選択時刻の `slot` を付けます。直線距離が 1.5 km を超える場合や指定時刻の観測枠がない場合は、最短経路と比較できない理由を表示します。GeoJSON の座標順は経度、緯度です。
 
-`https://regional-api.test` への接続に必要なもの
+`https://tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com` への接続に必要なもの
 
 1. Keychain のラベル `tech.gashin.hikagemichi.regional` で取得できるクライアント識別情報。発行済み証明書と CSR に対応する端末側の秘密鍵を組み合わせます。
 2. 端末上で信頼済みのサーバー用 CA。
-3. `regional-api.test` を解決できる管理 DNS。
+3. `tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com` を解決できる管理 DNS。
 4. ALB が許可する送信元 IP。
 
 二点間比較とコース更新の通信は同じ mTLS セッションを使います。接続できない場合、二点間比較にはエラーを表示し、散歩コースは同梱 JSON で続けます。スポット写真は静的素材です。ATS と標準のサーバー証明書検証を使います。
