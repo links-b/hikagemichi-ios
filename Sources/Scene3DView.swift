@@ -49,8 +49,6 @@ struct Scene3DRoute: Equatable {
 /// 測った値（画面の右上に出す。推測ではなく実測だけ）
 final class Scene3DStats: ObservableObject {
     @Published var fps: Double = 0
-    @Published var buildings: Int = 0
-    @Published var buildMs: Double = 0
     @Published var firstFrameMs: Double = 0
     @Published var sourceLabel: String = "—"
     @Published var sunAltitude: Double = 0
@@ -108,7 +106,7 @@ struct Scene3DView: View {
                 Text(headline)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(Theme.ink)
-                Text(sourceLine)
+                Text(stats.sourceLabel)
                     .font(.caption)
                     .foregroundStyle(Theme.inkSecondary)
             }
@@ -149,7 +147,7 @@ struct Scene3DView: View {
                 .accessibilityLabel("時刻")
                 .accessibilityValue(timeLabel)
                 .accessibilityHint("動かすと建物の影が動きます")
-            Text("PLATEAU 2022 東京23区（加工済み）の高さをそのまま立ち上げ、太陽の位置から影を落としています")
+            Text("PLATEAU 2022 東京23区（加工済み）の建物に、太陽の位置から影を落としています")
                 .font(.caption2)
                 .foregroundStyle(Color(white: 0.45))
                 .lineLimit(2)
@@ -160,8 +158,6 @@ struct Scene3DView: View {
         .padding(.bottom, 10)
         .background(.regularMaterial)
     }
-
-    private var sourceLine: String { "\(stats.buildings)棟・\(stats.sourceLabel)" }
 
     private var isNight: Bool { stats.sunAltitude <= 0 }
     /// 2D の `ShadowEngine` と同じ境目（高度 3° 以下は影が長すぎて意味がない）
@@ -181,7 +177,7 @@ struct Scene3DView: View {
     private var voiceOverValue: String {
         if isNight { return "\(timeLabel)は夜間です。影はありません" }
         if isLowSun { return "\(timeLabel)は日没前後で、どこも日陰です" }
-        return "\(timeLabel)、太陽高度\(Int(stats.sunAltitude.rounded()))度。建物\(stats.buildings)棟の影"
+        return "\(timeLabel)、太陽高度\(Int(stats.sunAltitude.rounded()))度。\(stats.sourceLabel)"
     }
 
     private static func initialHour() -> Double {
@@ -234,6 +230,10 @@ struct Scene3DContainer: UIViewRepresentable {
         context.coordinator.setSun(date: Scene3DView.date(for: hour))
         context.coordinator.setRoute(route)
     }
+
+    static func dismantleUIView(_ view: SCNView, coordinator: Scene3DCoordinator) {
+        coordinator.cancelBuildingLoad()
+    }
 }
 
 final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
@@ -247,6 +247,8 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
     private let sunNode = SCNNode()
     private let ambientNode = SCNNode()
     private let cameraNode = SCNNode()
+    private var buildingsNode: SCNNode?
+    private var buildingLoad: Task<Void, Never>?
     private var routeNode: SCNNode?
     private var currentRoute: Scene3DRoute?
     private weak var view: SCNView?
@@ -280,7 +282,7 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         buildGround()
         buildLights()
         buildCamera(in: view)
-        buildBuildings()
+        buildBundledBuildings()
 
         view.scene = scene
         view.pointOfView = cameraNode
@@ -297,6 +299,9 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
 
         if ProcessInfo.processInfo.arguments.contains("-bench3d") {
             bench = Bench()
+        }
+        if bench == nil, !ProcessInfo.processInfo.arguments.contains("-scnshape"), RegionalAPI.isEnrolled {
+            loadRegionalBuildings()
         }
     }
 
@@ -369,16 +374,21 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         scene.rootNode.addChildNode(cameraNode)
     }
 
-    private func buildBuildings() {
+    private var buildingBounds: RegionalAPI.BBox {
+        let dLat = radiusMeters / 111_320.0
+        let dLon = radiusMeters / (111_320.0 * cos(center.latitude * .pi / 180))
+        return RegionalAPI.BBox(west: center.longitude - dLon, south: center.latitude - dLat,
+                                east: center.longitude + dLon, north: center.latitude + dLat)
+    }
+
+    private func buildBundledBuildings() {
         guard let store = CourseRepository.shared.buildingStore else {
             Perf.log("Scene3D: 建物データが読めません")
             return
         }
-        let dLat = radiusMeters / 111_320.0
-        let dLon = radiusMeters / (111_320.0 * cos(center.latitude * .pi / 180))
         // 影の伸びは 3D 側（光）で付けるので、ここでは「見える範囲」だけ引く
-        let idx = store.indices(visibleLat: (center.latitude - dLat)...(center.latitude + dLat),
-                                visibleLon: (center.longitude - dLon)...(center.longitude + dLon),
+        let bbox = buildingBounds
+        let idx = store.indices(visibleLat: bbox.south...bbox.north, visibleLon: bbox.west...bbox.east,
                                 latPerHeight: 0, lonPerHeight: 0, heightCap: 0,
                                 minHeight: 0, limit: buildingLimit)
         let mode: Scene3DGeometry.Mode =
@@ -386,12 +396,32 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         let (node, s) = Scene3DGeometry.buildingsNode(store: store, indices: idx,
                                                       frame: frame, mode: mode)
         scene.rootNode.addChildNode(node)
-        let n = s.buildings, ms = s.buildMs
-        DispatchQueue.main.async {
-            self.stats.buildings = n
-            self.stats.buildMs = ms
-            self.stats.sourceLabel = "端末の PLATEAU \(store.count)棟"
+        buildingsNode = node
+        DispatchQueue.main.async { [stats] in
+            stats.sourceLabel = Scene3DSource.bundledPlateau(buildings: s.buildings).label
         }
+    }
+
+    private func loadRegionalBuildings() {
+        buildingLoad = Task { @MainActor [weak self, bbox = buildingBounds, frame] in
+            do {
+                let result = try await Scene3DRemoteMesh.load(bbox: bbox, frame: frame)
+                try Task.checkCancellation()
+                guard let self else { return }
+                self.buildingsNode?.removeFromParentNode()
+                self.scene.rootNode.addChildNode(result.node)
+                self.buildingsNode = result.node
+                self.stats.sourceLabel = Scene3DSource.regionalUSDZ(tiles: result.tiles).label
+            } catch {
+                if !Task.isCancelled {
+                    Perf.log("Scene3D: USDZ を読み込めませんでした（\(error.localizedDescription)）")
+                }
+            }
+        }
+    }
+
+    func cancelBuildingLoad() {
+        buildingLoad?.cancel()
     }
 
     // MARK: - 太陽

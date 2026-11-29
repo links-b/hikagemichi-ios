@@ -479,7 +479,7 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 | **検索（入力→候補）チームAPI** | 実測 約 300〜600ms（Amazon Location 経由） |
 | **ルート検索 → 線が出るまで（端末だけ）** | min **323** / 中央 **612** / max **827** ms（影込み・4本）。**サーバ経由だった時は約 900ms** なので、端末の方が速い |
 | ルート検索 → 線が出るまで（チームAPI） | **366〜699ms**（walking + shade の2本＋塗り分けのサンプル） |
-| チームAPI の単発（実通信・`-probeapi`） | grid 129ms / snapshots 200ms / snapshot 56ms / samples 25ms / **region（zstd 64×64）60ms** / places 275ms / walking 30ms / **shade 274ms** / plateau tiles 104ms・mesh 186ms（GLB 247KB）・buildings 270ms（2,170棟） / lighting slots 14ms・tiles 45ms / osm tiles 39ms・tile 19ms（MVT 311KB） / **explore 2.4〜5.5秒** |
+| チームAPI の単発（実通信・`-probeapi`） | grid 129ms / snapshots 200ms / snapshot 56ms / samples 25ms / **region（zstd 64×64）60ms** / places 275ms / walking 30ms / **shade 274ms** / plateau tiles 104ms・buildings 270ms（2,170棟） / lighting slots 14ms・tiles 45ms / osm tiles 39ms・tile 19ms（MVT 311KB） / **explore 2.4〜5.5秒** |
 | 時刻スライダー1段の影 | 中央 **0.95秒**（画面内 9,000棟・1400px に焼く）。コース4本の日陰率は 0.4ms |
 
 **影の焼き方で2回やり直した。** 経路の日陰判定を「影を1枚の画像に焼いてから点を引く」で
@@ -551,8 +551,9 @@ python3 tools/build_places.py              # hikagemichi-data/azabudai/* → Res
 
 - **全ルートは実通信で1回ずつ叩いて確認済み**（`-probeapi`。上の表の数字がその実測）。
   `/v1/region` は zstd を端末で展開して値まで読めた（64×64・有効 2,123/4,096・平均 27 W/m²）。
-- **ただし GLB / KTX2 / MVT の中身は解釈していない。** レンダラを載せていないので、
-  バイト列と出どころ（何バイト・どのタイル・どの atlas か）を返すところまで。
+- **3D タブ**は同梱の PLATEAU を先に表示し、証明書が登録されている場合は、
+  表示範囲の USDZ タイル（overview）がすべて揃った時点でチームAPIの建物と地物に切り替える。
+  ベイク済み照明の USDZ、KTX2、MVT は API クライアントで取得できる。3D タブの照明は時刻に連動する SceneKit のライトで描画する。
 - **`/v1/samples` は麻布台の2点で3層とも null が返った**（2026-11-29 12:30 / 14:15 とも）。
   画面には「不明」と出る。**0 で埋めない。**
 - **テレメトリ（`POST /v1/telemetry`）は既定で送らない。** 設定で明示的に入れた時だけ。
