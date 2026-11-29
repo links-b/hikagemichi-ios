@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#FFF9EC"/>
+      <stop offset="1" stop-color="#FFE6B4"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4769E0"/>
+      <stop offset="1" stop-color="#2742A8"/>
+    </linearGradient>
+    <linearGradient id="bldg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6A89F5"/>
+      <stop offset="1" stop-color="#3E63DD"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+
+  <!-- sun -->
+  <circle cx="268" cy="252" r="100" fill="#FFB020"/>
+
+  <!-- cast shade band = the shaded walking route -->
+  <path d="M 586 566 L 842 566 L 512 896 L 256 896 Z" fill="url(#shade)"/>
+
+  <!-- walkers' dots along the centre of the shade -->
+  <g fill="#FFFFFF">
+    <circle cx="631" cy="648" r="27"/>
+    <circle cx="549" cy="731" r="27"/>
+    <circle cx="467" cy="813" r="27"/>
+  </g>
+
+  <!-- building -->
+  <rect x="586" y="252" width="256" height="314" rx="20" fill="url(#bldg)"/>
+  <g fill="#FFF9EC">
+    <rect x="628" y="304" width="54" height="54" rx="11"/>
+    <rect x="716" y="304" width="54" height="54" rx="11"/>
+    <rect x="628" y="394" width="54" height="54" rx="11"/>
+    <rect x="716" y="394" width="54" height="54" rx="11"/>
+    <rect x="628" y="484" width="54" height="54" rx="11"/>
+    <rect x="716" y="484" width="54" height="54" rx="11"/>
+  </g>
+</svg>
