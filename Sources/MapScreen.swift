@@ -76,13 +76,13 @@ struct MapScreen: UIViewRepresentable {
         }
 
         let newGroundTextures = Set(groundTextures.map(\.key))
-        for (key, old) in c.groundTextures where !newGroundTextures.contains(key) {
-            map.removeOverlay(old)
-            c.groundTextures.removeValue(forKey: key)
-        }
         for tile in groundTextures where c.groundTextures[tile.key] == nil {
             map.insertOverlay(tile, at: 1, level: .aboveLabels)
             c.groundTextures[tile.key] = tile
+        }
+        for (key, old) in c.groundTextures where !newGroundTextures.contains(key) {
+            map.removeOverlay(old)
+            c.groundTextures.removeValue(forKey: key)
         }
 
         let pairSig = comparison?.id

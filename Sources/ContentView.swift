@@ -510,8 +510,10 @@ struct ContentView: View {
             }
         } catch {
             if !Task.isCancelled {
-                groundTextures = []
-                groundStatus = "地面テクスチャを取得できません（\(RegionalAPI.message(for: error))）"
+                let reason = RegionalAPI.message(for: error)
+                groundStatus = groundTextures.isEmpty
+                    ? "地面テクスチャを取得できません（\(reason)）"
+                    : "取得済みの地面テクスチャを表示中・更新できません（\(reason)）"
             }
         }
     }
@@ -525,8 +527,9 @@ struct ContentView: View {
             throw RegionalAPI.Failure.unsupported("表示範囲に地面テクスチャはありません")
         }
         let keys = Set(assets.map(\.key))
-        let images = Set(keys.map(\.image))
-        groundTextures.removeAll { !images.contains($0.key.image) }
+        let tileIDs = Set(keys.map(\.image.tile))
+        // Keep the same map cell visible while a new slot, revision, or resolution loads.
+        groundTextures.removeAll { !tileIDs.contains($0.key.image.tile) }
         let existing = Set(groundTextures.map(\.key)).intersection(keys)
         let label = RegionalAPI.slotLabel(slot)
         var seen = existing
@@ -549,7 +552,7 @@ struct ContentView: View {
                 try Task.checkCancellation()
                 switch result {
                 case .success(let texture):
-                    groundTextures.removeAll { $0.key.image == texture.key.image }
+                    groundTextures.removeAll { $0.key.image.tile == texture.key.image.tile }
                     groundTextures.append(texture)
                     loaded += 1
                     groundStatus = "地面テクスチャ \(label)・\(loaded)/\(keys.count)タイル"
