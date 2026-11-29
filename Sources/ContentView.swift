@@ -38,9 +38,15 @@ struct ContentView: View {
 
     /// 画面の切り替え。発表では「2点間」を先に見せる。
     enum Mode: String, CaseIterable, Identifiable {
-        case pair, course
+        case pair, course, view3d
         var id: String { rawValue }
-        var label: String { self == .pair ? "2点間" : "散歩コース" }
+        var label: String {
+            switch self {
+            case .pair:   return "2点間"
+            case .course: return "散歩コース"
+            case .view3d: return "3D"
+            }
+        }
     }
 
     /// どこのデータで描いているか。1=チームの本番API、2=端末の中だけ
@@ -58,6 +64,11 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
+            if mode == .view3d {
+                // 建物を高さぶん立ち上げて、本物の太陽の向きで影を落とす画面
+                Scene3DView(route: Scene3DRoute.from(course: course, route: comparison))
+                    .ignoresSafeArea()
+            } else {
             MapScreen(course: mode == .course ? course : nil, field: shadowModel.field,
                       spots: mode == .course ? (course?.spots ?? []) : [],
                       comparison: mode == .pair ? comparison : nil,
@@ -67,6 +78,7 @@ struct ContentView: View {
                           requestShadows()
                       })
                 .ignoresSafeArea()
+            }
 
             VStack(spacing: 0) {
                 topBar
