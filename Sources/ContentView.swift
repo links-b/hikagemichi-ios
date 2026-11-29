@@ -124,6 +124,7 @@ struct ContentView: View {
         }
         .sheet(item: $searchTarget) { target in
             DestinationSearchView(near: origin, title: target.title,
+                                  fieldLabel: target == .start ? "出発地の名前" : "行き先の名前",
                                   onUseCurrent: target == .start && start != nil && location.coordinate != nil
                                       ? { start = nil } : nil) { hit in
                 if target == .start { start = hit } else { destination = hit }

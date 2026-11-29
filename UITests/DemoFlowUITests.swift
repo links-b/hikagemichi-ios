@@ -80,7 +80,7 @@ final class DemoFlowUITests: XCTestCase {
     private func selectPlace(_ name: String, using button: XCUIElement, in app: XCUIApplication) throws {
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
-        let field = app.textFields["行き先の名前"]
+        let field = app.textFields["place-search-query"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         let missingIdentity = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "クライアント証明書が入っていない")).firstMatch

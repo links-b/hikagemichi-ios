@@ -5,6 +5,7 @@ import CoreLocation
 struct DestinationSearchView: View {
     let near: CLLocationCoordinate2D?
     var title = "行き先を探す"
+    var fieldLabel = "行き先の名前"
     var onUseCurrent: (() -> Void)?
     var onPick: (PlaceHit) -> Void
 
@@ -92,7 +93,8 @@ struct DestinationSearchView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .accessibilityLabel("行き先の名前")
+                .accessibilityLabel(fieldLabel)
+                .accessibilityIdentifier("place-search-query")
                 .onChange(of: query) { _, _ in schedule() }
             if !query.isEmpty {
                 Button { query = ""; hits = [] } label: {
