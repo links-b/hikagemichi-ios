@@ -98,7 +98,7 @@ _tools/hikagemichi/hkm status    # Regional API の疎通確認
 
 1. Keychain のラベル `tech.gashin.hikagemichi.regional` で取得できるクライアント識別情報。発行済み証明書と CSR に対応する端末側の秘密鍵を組み合わせます。
 2. 端末上で信頼済みのサーバー用 CA。
-3. `tokyo-r-edge-b2tcobqhljfo-2137223389.ap-northeast-1.elb.amazonaws.com` を解決できる管理 DNS。
+3. 公開 DNS の名前解決。
 4. ALB が許可する送信元 IP。
 
 二点間比較とコース更新の通信は同じ mTLS セッションを使います。接続できない場合、二点間比較にはエラーを表示し、散歩コースは同梱 JSON で続けます。スポット写真は静的素材です。ATS と標準のサーバー証明書検証を使います。
