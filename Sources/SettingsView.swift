@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
+    /// AirDrop や「ファイル」から `.p12` を開いた時に、その URL を持って開かれる。
+    var incomingP12: URL? = nil
+
     @State private var summary: RegionalEnrollment.Summary? = RegionalEnrollment.summary()
     @State private var showPicker = false
     @State private var pickedURL: URL? = nil
@@ -37,6 +40,11 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } }
+            }
+            .task {
+                // AirDrop/ファイルから開かれた時は、選ぶ手間を飛ばして
+                // そのままパスフレーズの入力に進む
+                if let incomingP12, pickedURL == nil { pickedURL = incomingP12 }
             }
             .fileImporter(isPresented: $showPicker,
                           allowedContentTypes: Self.p12Types,

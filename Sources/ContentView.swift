@@ -32,6 +32,8 @@ struct ContentView: View {
     @State private var routeTask: Task<Void, Never>? = nil
     @State private var showSearch = false
     @State private var showSettings = false
+    /// AirDrop や「ファイル」から渡された `.p12`
+    @State private var incomingP12: URL? = nil
     @State private var routeMs: Double? = nil
 
     // --- 散歩（explore）---
@@ -108,7 +110,13 @@ struct ContentView: View {
         }
         .background(Theme.surface)
         .sheet(isPresented: $showCredits) { CreditsView() }
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showSettings) { SettingsView(incomingP12: incomingP12) }
+        .onOpenURL { url in
+            // AirDrop や「ファイル」から .p12 を渡された時は、設定を開いて取り込みに進む
+            guard ["p12", "pfx"].contains(url.pathExtension.lowercased()) else { return }
+            incomingP12 = url
+            showSettings = true
+        }
         .sheet(isPresented: $showSearch) {
             DestinationSearchView(near: origin,
                                   isOrigin: searchTarget == .origin,
