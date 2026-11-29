@@ -81,7 +81,8 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             if mode == .view3d {
                 // 建物を高さぶん立ち上げて、本物の太陽の向きで影を落とす画面
-                Scene3DView(route: Scene3DRoute.from(course: course, route: comparison))
+                Scene3DView(route: Scene3DRoute.from(course: course, route: comparison),
+                            externalHour: hour)
                     .ignoresSafeArea()
             } else {
             MapScreen(course: mode == .course ? course : nil, field: shadowModel.field,

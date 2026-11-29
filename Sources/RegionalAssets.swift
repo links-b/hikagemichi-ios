@@ -117,22 +117,32 @@ extension RegionalAPI {
 
     enum MeshLOD: String { case overview, full }
 
-    /// GLB（glTF 2.0 バイナリ）。HTTP の `Content-Encoding: gzip` は URLSession が外すので、
-    /// ここに来る時点の先頭4バイトは ASCII `glTF`。そこを確かめてから返す
-    /// （gzip のまま渡してレンダラ側で「壊れている」と言われるのを防ぐ）。
-    static func plateauMesh(tile: String, lod: MeshLOD = .overview) async throws -> Data {
+    enum MeshFormat: String { case usdz, glb }
+
+    /// 建物メッシュ1枚。**2026-11-29 に配信形式が GLB → USDZ に変わった**
+    /// （カタログの `mesh_format` が `USDZ`、`lods.*.path` に `&format=usdz` が付く）。
+    /// どちらで返ってきても読めるように、Content-Type ではなく**先頭バイトで判定する**
+    /// （USDZ は無圧縮 zip なので `PK\x03\x04`、GLB は ASCII `glTF`）。
+    struct Mesh {
+        let bytes: Data
+        let format: MeshFormat
+        /// SceneKit は**拡張子を見て**読み方を決めるので、必ず正しい拡張子で書く
+        var fileExtension: String { format.rawValue }
+    }
+
+    /// `HTTP の Content-Encoding: gzip` は URLSession が外すので、ここに来る時点では
+    /// 展開済み（カタログの `decoded_bytes` と一致する）。gzip のまま渡すと
+    /// SceneKit 側で「壊れている」と言われるだけなので、ここで素性を確かめる。
+    static func plateauMesh(tile: String, lod: MeshLOD = .overview) async throws -> Mesh {
         let items = [URLQueryItem(name: "tile", value: tile),
                      URLQueryItem(name: "lod", value: lod.rawValue)]
         guard let u = url(path: "/v1/plateau/mesh", items: items) else { throw Failure.unsupported("URL が長すぎます") }
-        let (data, http) = try await getRaw(u)
+        let (data, http) = try await getRaw(u, timeout: slowTimeout)
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        guard ct.contains("gltf") || ct.contains("octet-stream") else {
-            throw Failure.malformed("Content-Type が \(ct.isEmpty ? "不明" : ct)")
-        }
-        guard data.count >= 4, Array(data.prefix(4)) == Array("glTF".utf8) else {
-            throw Failure.malformed("GLB の先頭が glTF ではありません（gzip のままの可能性）")
-        }
-        return data
+        let head = Array(data.prefix(4))
+        if head == Array("glTF".utf8) { return Mesh(bytes: data, format: .glb) }
+        if head == [0x50, 0x4B, 0x03, 0x04] { return Mesh(bytes: data, format: .usdz) }
+        throw Failure.malformed("USDZ(zip) でも GLB でもありません（Content-Type \(ct.isEmpty ? "不明" : ct)・\(data.count) バイト）")
     }
 
     /// 建物の2D輪郭（GeoJSON）。位置は **経度,緯度**。
@@ -504,8 +514,8 @@ extension RegionalAPI {
         }
         await ok("/v1/plateau/mesh") {
             guard let tile else { return "タイルが無いので省略" }
-            let d = try await plateauMesh(tile: tile, lod: .overview)
-            return "GLB \(d.count) バイト"
+            let m = try await plateauMesh(tile: tile, lod: .overview)
+            return "\(m.format.rawValue.uppercased()) \(m.bytes.count) バイト"
         }
         await ok("/v1/plateau/buildings") {
             guard let tile else { return "タイルが無いので省略" }

@@ -79,59 +79,68 @@ struct Scene3DView: View {
     /// 立ち上げる棟数の上限（実測で決めた。表は `Scene3DGeometry` の解説）
     var buildingLimit: Int = 6000
 
+    /// 外から時刻を渡す口。**`ContentView` 側のスライダーと 3D の太陽を繋ぐならここ**
+    /// （`Scene3DView(hour: <画面のスライダーの時刻>)`）。渡された時は自前のスライダーを出さない。
+    /// nil のままだと自前のスライダーで動く（単体で使う時・プレビュー）。
+    var externalHour: Double? = nil
+
     @State private var hour: Double = Scene3DView.initialHour()
     @StateObject private var stats = Scene3DStats()
 
+    private var activeHour: Double { externalHour ?? hour }
+
     var body: some View {
-        ZStack(alignment: .top) {
-            Scene3DContainer(center: center, route: route, hour: hour,
+        // **3D は `background` に置く。** `ZStack` の中で `ignoresSafeArea()` を付けると
+        // ZStack 自体が広がって、兄弟の帯まで時計とダイナミックアイランドの下に潜る
+        // （実機でもシミュレータでも読めなくなった）。`background` は本体の配置に効かないので、
+        // 絵だけ画面いっぱいに出して、文字はセーフエリアの内側に残る。
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if externalHour == nil { controls }
+        }
+        .background(
+            Scene3DContainer(center: center, route: route, hour: activeHour,
                              radiusMeters: radiusMeters, buildingLimit: buildingLimit,
                              stats: stats)
                 .ignoresSafeArea()
                 .accessibilityLabel("建物の3D表示")
                 .accessibilityValue(voiceOverValue)
-
-            VStack(spacing: 0) {
-                header
-                Spacer(minLength: 0)
-                controls
-            }
-        }
+        )
         .background(Theme.surface)
-    }
-
-    // MARK: - 上の帯
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(headline)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(Theme.ink)
-                Text(sourceLine)
-                    .font(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(stats.fps > 0 ? "\(Int(stats.fps.rounded())) fps" : "—")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Theme.inkSecondary)
-                Text(isNight ? "太陽は地平線の下"
-                             : "太陽高度 \(Int(stats.sunAltitude.rounded()))°")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
     }
 
     // MARK: - 下のスライダー（2D 画面と同じ 5〜19時・15分刻み）
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // 上の帯だったもの。右上には親（ContentView）の丸ボタンが2つ出ているので、
+            // そことぶつからないよう下にまとめた。
+            HStack(alignment: .firstTextBaseline) {
+                Text(headline)
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                Text(isNight ? "太陽は地平線の下"
+                             : "太陽高度 \(Int(stats.sunAltitude.rounded()))°")
+                    .font(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+            .padding(.bottom, 4)
+
+            // 中の都合（棟数・出どころ・fps）は `-diag` の時だけ
+            if Diagnostics.on {
+                HStack {
+                    Text(sourceLine)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.inkSecondary)
+                    Spacer()
+                    Text(stats.fps > 0 ? "\(Int(stats.fps.rounded())) fps" : "—")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.inkSecondary)
+                }
+                .padding(.bottom, 2)
+            }
+
             HStack {
                 Text("時刻")
                     .font(.subheadline.weight(.semibold))
@@ -174,7 +183,7 @@ struct Scene3DView: View {
     }
 
     private var timeLabel: String {
-        let h = Int(hour), m = Int((hour - Double(h)) * 60)
+        let h = Int(activeHour), m = Int((activeHour - Double(h)) * 60)
         return String(format: "%d:%02d", h, m)
     }
 
@@ -251,6 +260,12 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
     private var currentRoute: Scene3DRoute?
     private weak var view: SCNView?
 
+    /// 同梱 PLATEAU のフットプリント押し出し。**消さずに持っておく**
+    /// （API の USDZ が来たら隠し、来なければこれを見せ続ける）
+    private var extrudedNode: SCNNode?
+    private var tilesNode: SCNNode?
+    private var tileTask: Task<Void, Never>?
+
     /// fps（1秒ぶんの平均。0.5 秒ごとに出す）
     private var frames = 0
     private var windowStart: CFTimeInterval = 0
@@ -288,6 +303,12 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.inertiaEnabled = true
         view.defaultCameraController.target = SCNVector3Zero
+        // **地面の裏側に回り込ませない。** ピッチを下げきると地面の下に潜って
+        // 道路と建物を裏から見てしまうので、仰俯角を 5°〜80° に挟む。
+        // `SCNCameraController` の制限だけでは実測で潜ったので、毎フレーム自分でも挟む
+        // （`clampCamera()`）。
+        view.defaultCameraController.minimumVerticalAngle = Self.minElevationDeg
+        view.defaultCameraController.maximumVerticalAngle = Self.maxElevationDeg
         view.antialiasingMode = .multisampling2X
         view.isPlaying = true
         view.rendersContinuously = true           // 影が指に追いてくるように毎フレーム描く
@@ -298,6 +319,39 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         if ProcessInfo.processInfo.arguments.contains("-bench3d") {
             bench = Bench()
         }
+        loadAPITiles()
+    }
+
+    // MARK: - チームAPI の USDZ タイル（取れなければ同梱の押し出しのまま）
+
+    private func loadAPITiles() {
+        tileTask?.cancel()
+        let center = self.center, radius = self.radiusMeters, frame = self.frame
+        tileTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let result = await Scene3DTiles.load(center: center, radiusMeters: radius,
+                                                       frame: frame) else { return }
+            if Task.isCancelled { return }
+            await MainActor.run { self?.adopt(result) }
+        }
+    }
+
+    /// API のタイルが揃ったら、同梱の押し出しを**隠して**（消さない）こちらを出す。
+    @MainActor
+    private func adopt(_ result: Scene3DTiles.Result) {
+        let container = SCNNode()
+        container.name = "plateau-api-tiles"
+        for p in result.placed { container.addChildNode(p.node) }
+        tilesNode?.removeFromParentNode()
+        scene.rootNode.addChildNode(container)
+        tilesNode = container
+        // `-tilesboth` の時だけ両方出す（**置き場所が合っているかを目で確かめる**ため。
+        // 合っていれば USDZ の箱が同梱の建物にぴったり重なる）
+        if !ProcessInfo.processInfo.arguments.contains("-tilesboth") {
+            extrudedNode?.isHidden = true
+        }
+        stats.buildings = result.buildings
+        stats.buildMs = result.totalMs
+        stats.sourceLabel = "チームAPI の \(result.format) \(result.placed.count)タイル・三角\(result.triangles)"
     }
 
     private func buildGround() {
@@ -359,13 +413,18 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         // 南西の斜め上から見下ろす。真上からの平面図にはしない（それは 2D 画面の仕事）
         // 真昼の影は北へ伸びるので、**北西から見下ろす**と影がこちらを向く。
         // 南から見ると影が建物の裏に隠れて「おお」にならない（実際に並べて見比べた）
-        let dist = Float(radiusMeters * 1.5)
+        // `-camdist 180` で寄った絵を撮れる（点字ブロックや横断歩道の確認用）
+        var dist = Float(radiusMeters * 1.5)
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-camdist"), i + 1 < args.count, let d = Float(args[i + 1]) {
+            dist = max(30, d)
+        }
         let elev: Float = 38 * .pi / 180
         let azim: Float = 325 * .pi / 180          // 北から時計回り
         cameraNode.position = SCNVector3(dist * cos(elev) * sin(azim),
                                          dist * sin(elev),
                                          -dist * cos(elev) * cos(azim))
-        cameraNode.look(at: SCNVector3(0, 70, 0))
+        cameraNode.look(at: SCNVector3(0, min(70, dist * 0.2), 0))
         scene.rootNode.addChildNode(cameraNode)
     }
 
@@ -386,8 +445,11 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
         let (node, s) = Scene3DGeometry.buildingsNode(store: store, indices: idx,
                                                       frame: frame, mode: mode)
         scene.rootNode.addChildNode(node)
+        extrudedNode = node
+        node.isHidden = (tilesNode != nil)      // 既に API のタイルが来ていたらそちらを優先
         let n = s.buildings, ms = s.buildMs
         DispatchQueue.main.async {
+            if self.tilesNode != nil { return }
             self.stats.buildings = n
             self.stats.buildMs = ms
             self.stats.sourceLabel = "端末の PLATEAU \(store.count)棟"
@@ -531,7 +593,59 @@ final class Scene3DCoordinator: NSObject, SCNSceneRendererDelegate {
 
     // MARK: - fps の実測
 
+    /// カメラの仰俯角の許す範囲（度）。下は地平線より上、上は真上を向ききらない所。
+    static let minElevationDeg: Float = 5
+    static let maxElevationDeg: Float = 80
+    /// どんなに引いてもカメラの目の高さはこれより下げない（m）
+    static let minCameraHeight: Float = 3
+
+    /// **地面の裏に回り込ませない。** `allowsCameraControl` の回転は OS 側が
+    /// カメラの transform を直接書き換えるので、書き換わった結果を毎フレーム挟み直す。
+    /// 範囲の中にいる時は一切触らない（触ると慣性が死ぬ）。
+    private func clampCamera() {
+        guard let cam = view?.pointOfView else { return }
+        let p = cam.position
+        let horiz = (p.x * p.x + p.z * p.z).squareRoot()
+        let dist = max(1, (p.x * p.x + p.y * p.y + p.z * p.z).squareRoot())
+        let elev = atan2(p.y, max(0.001, horiz)) * 180 / .pi
+        let tooLow = elev < Self.minElevationDeg || p.y < Self.minCameraHeight
+        let tooHigh = elev > Self.maxElevationDeg
+        guard tooLow || tooHigh else { return }
+        let e = min(Self.maxElevationDeg, max(Self.minElevationDeg, elev)) * .pi / 180
+        let az = atan2(p.x, -p.z)       // 0 = 北（-z）向き
+        let h = dist * cos(e)
+        let y = max(Self.minCameraHeight, dist * sin(e))
+        cam.position = SCNVector3(h * sin(az), y, -h * cos(az))
+        cam.look(at: view?.defaultCameraController.target ?? SCNVector3Zero)
+    }
+
+    /// `-camdive` の時だけ。**地面の裏に回り込ませない**クランプを確かめるため、
+    /// 60フレーム目にピッチを思い切り下げる（指で下げきったのと同じことを機械でやる）。
+    private var diveFrame = 0
+    private var diveMin: Float = 999, diveMax: Float = -999, diveMinY: Float = 1e9
+    private func driveDive() {
+        guard ProcessInfo.processInfo.arguments.contains("-camdive"), let view else { return }
+        diveFrame += 1
+        let args = ProcessInfo.processInfo.arguments
+        var step: Float = 25
+        if let i = args.firstIndex(of: "-camdive"), i + 1 < args.count, let v = Float(args[i + 1]) { step = v }
+        if (60...200).contains(diveFrame) {
+            view.defaultCameraController.rotateBy(x: 0, y: step)   // 指で振り切ったのと同じ
+            if let cam = view.pointOfView {
+                let p = cam.position
+                let e = atan2(p.y, max(0.001, (p.x * p.x + p.z * p.z).squareRoot())) * 180 / .pi
+                diveMin = min(diveMin, e); diveMax = max(diveMax, e); diveMinY = min(diveMinY, p.y)
+            }
+        }
+        if diveFrame == 210 {
+            Perf.log(String(format: "Scene3D: -camdive(%.0f/フレーム×140) 仰角 %.1f°〜%.1f° 最低の高さ %.0fm",
+                            step, diveMin, diveMax, diveMinY))
+        }
+    }
+
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        driveDive()
+        if bench == nil { clampCamera() }
         if !reportedFirstFrame {
             reportedFirstFrame = true
             let ms = (CFAbsoluteTimeGetCurrent() - attachedAt) * 1000
