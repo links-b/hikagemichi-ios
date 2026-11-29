@@ -172,7 +172,7 @@ private final class Scene3DCoordinator {
 
     private struct TileResult {
         let tile: Scene3DTile
-        let result: Result<SCNNode, Error>
+        let result: Result<Scene3DTilePayload, Error>
     }
 
     init(center: CLLocationCoordinate2D, radiusMeters: Double, status: Scene3DStatus) {
@@ -337,10 +337,15 @@ private final class Scene3DCoordinator {
         try await withThrowingTaskGroup(of: TileResult.self) { group in
             for tile in pending { enqueue(tile, revision: revision, in: &group) }
             while let item = try await group.next() {
+                await Task.yield()
                 try Task.checkCancellation()
-                switch item.result {
-                case .success(let node): attachTile(item.tile, node: node)
-                case .failure(let error):
+                guard RegionalAPI.configurationRevision == revision else { throw CancellationError() }
+                do {
+                    let node = try item.result.get().makeNode(frame: frame)
+                    try Task.checkCancellation()
+                    attachTile(item.tile, node: node)
+                } catch {
+                    try Task.checkCancellation()
                     if firstError == nil {
                         firstError = error
                         status.issue = Self.description(error)
@@ -355,10 +360,10 @@ private final class Scene3DCoordinator {
 
     private func enqueue(_ tile: Scene3DTile, revision: UUID,
                          in group: inout ThrowingTaskGroup<TileResult, Error>) {
-        group.addTask { [frame, budget] in
+        group.addTask { [budget] in
             do {
-                let node = try await tile.load(frame: frame, budget: budget, revision: revision)
-                return TileResult(tile: tile, result: .success(node))
+                let payload = try await tile.download(budget: budget, revision: revision)
+                return TileResult(tile: tile, result: .success(payload))
             } catch {
                 return TileResult(tile: tile, result: .failure(error))
             }
