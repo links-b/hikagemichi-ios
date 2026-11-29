@@ -4,10 +4,16 @@ import CoreLocation
 
 /// 経路 API の LineString を、その形を保ったまま 3D に重ねる。
 struct Scene3DRoute: Equatable {
+    enum Kind {
+        case shade
+        case course
+    }
+
     let coordinates: [CLLocationCoordinate2D]
+    let kind: Kind
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.coordinates.elementsEqual(rhs.coordinates) {
+        lhs.kind == rhs.kind && lhs.coordinates.elementsEqual(rhs.coordinates) {
             $0.latitude == $1.latitude && $0.longitude == $1.longitude
         }
     }
@@ -15,7 +21,7 @@ struct Scene3DRoute: Equatable {
     static func from(course: Course?, route: RouteComparison?) -> Self? {
         let coordinates = route != nil ? route?.shade?.coordinates : course?.coordinates
         guard let coordinates, coordinates.count >= 2 else { return nil }
-        return Self(coordinates: coordinates)
+        return Self(coordinates: coordinates, kind: route != nil ? .shade : .course)
     }
 }
 
@@ -401,14 +407,14 @@ private final class Scene3DCoordinator {
         routeNode?.removeFromParentNode()
         routeNode = nil
         guard let route else { return }
-        let node = Self.routeOverlay(route.coordinates, frame: frame)
+        let node = Self.routeOverlay(route, frame: frame)
         scene.rootNode.addChildNode(node)
         routeNode = node
     }
 
-    private static func routeOverlay(_ coordinates: [CLLocationCoordinate2D], frame: Scene3DFrame) -> SCNNode {
+    private static func routeOverlay(_ route: Scene3DRoute, frame: Scene3DFrame) -> SCNNode {
         let node = SCNNode()
-        let points = coordinates.map(frame.placement)
+        let points = route.coordinates.map(frame.placement)
         var vertices: [SCNVector3] = []
         var indices: [UInt32] = []
         for (start, end) in zip(points, points.dropFirst()) {
@@ -431,7 +437,7 @@ private final class Scene3DCoordinator {
         let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)], elements: [elements])
         let material = SCNMaterial()
         material.lightingModel = .constant
-        material.diffuse.contents = Theme.routeBlueUI
+        material.diffuse.contents = route.kind == .shade ? Theme.routeBlueUI : Theme.courseRouteUI
         material.isDoubleSided = true
         geometry.materials = [material]
         node.geometry = geometry

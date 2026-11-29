@@ -6,6 +6,8 @@ enum Theme {
     /// 下げた（#3E63DD・白地とのコントラスト比 5.2:1 で、太字なら十分読める）。
     static let routeBlue = Color(red: 0x3e / 255, green: 0x63 / 255, blue: 0xdd / 255)
     static let routeBlueUI = UIColor(red: 0x3e / 255, green: 0x63 / 255, blue: 0xdd / 255, alpha: 1)
+    static let courseRouteUI = UIColor(red: 0x0e / 255, green: 0x73 / 255, blue: 0x63 / 255, alpha: 1)
+    static let courseRoute = Color(uiColor: courseRouteUI)
     /// 日陰の区間＝濃い青、日向の区間＝薄い青（同じ色相のまま明度だけ変える）
     static let routeShadeUI = UIColor(red: 0x2a / 255, green: 0x44 / 255, blue: 0xa8 / 255, alpha: 1)
     static let routeSunUI = UIColor(red: 0xa8 / 255, green: 0xbd / 255, blue: 0xf2 / 255, alpha: 1)

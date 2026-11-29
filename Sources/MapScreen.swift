@@ -98,8 +98,8 @@ struct MapScreen: UIViewRepresentable {
             if comparison == nil { c.zoomedPairID = nil }   // 戻ってきた時にもう一度ルート全体に合わせる
             if let route = comparison {
                 var all: [MKMapPoint] = []
-                // 最短＝細いグレー。先に敷いて、日陰ルートを上に重ねる
-                if let sp = route.shortest {
+                // 異なる最短ルートは細いグレーで先に描く。
+                if let sp = route.shortest, !route.hasIdenticalPaths {
                     var coords = sp.coordinates
                     if coords.count >= 2 {
                         let line = ShortestPolyline(coordinates: &coords, count: coords.count)
@@ -275,7 +275,7 @@ struct MapScreen: UIViewRepresentable {
             }
             if let line = overlay as? RoutePolyline {
                 let r = MKPolylineRenderer(polyline: line)
-                r.strokeColor = Theme.routeBlueUI
+                r.strokeColor = line.isPair ? Theme.routeBlueUI : Theme.courseRouteUI
                 r.lineWidth = 7
                 r.lineCap = .round
                 r.lineJoin = .round

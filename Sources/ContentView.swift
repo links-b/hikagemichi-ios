@@ -344,7 +344,13 @@ struct ContentView: View {
                     }
                 }
             } else if let course {
-                Text(course.name).font(.subheadline.bold())
+                HStack(spacing: 6) {
+                    Capsule()
+                        .fill(Theme.courseRoute)
+                        .frame(width: 16, height: 3)
+                        .accessibilityHidden(true)
+                    Text(course.name).font(.subheadline.bold())
+                }
                 Text(courseSummary(course)).font(.footnote)
                 Button("経由地") { showingSpot = true }
             } else if exploreError != nil || exploreCancelled {

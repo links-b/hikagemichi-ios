@@ -29,6 +29,12 @@ struct RouteComparison {
     var from: CLLocationCoordinate2D?
     var to: CLLocationCoordinate2D?
 
+    var hasIdenticalPaths: Bool {
+        guard let shortest, let shade else { return false }
+        return shortest.coordinates.elementsEqual(shade.coordinates) {
+            $0.latitude == $1.latitude && $0.longitude == $1.longitude
+        }
+    }
 }
 
 enum RouteCompare {
